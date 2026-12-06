@@ -1,0 +1,6 @@
+{
+  "name": "HIVE FITNESS",
+  "description": "Mobile-first luxury gym management application with role-based dashboards for Admin, Staff, Trainer, and Client, QR attendance, membership plans, Razorpay payments, and fitness tracking.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

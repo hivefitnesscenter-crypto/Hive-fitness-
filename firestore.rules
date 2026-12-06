@@ -1,0 +1,886 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection test document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // --- Pillar 3: Global Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdminEmail() {
+      return isVerified() && request.auth.token.email == 'hivefitnesscenter@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        isBootstrappedAdminEmail() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function hasUserDoc() {
+      return isVerified() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isActiveRole(roleName) {
+      return hasUserDoc() && userDoc().data.role == roleName && userDoc().data.status == 'active';
+    }
+
+    function isStaff() {
+      return isActiveRole('staff');
+    }
+
+    function staffHasPerm(perm) {
+      return isStaff() && (perm in userDoc().data.permissions);
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isNum(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function isValidStringList(listVal, maxLen) {
+      return listVal is list && listVal.size() <= maxLen && (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    // --- Pillar 2: Entity Validation Blueprints ---
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        isStr(data.email, 3, 160) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'permissions', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'status', 'permissions', 'inviteId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isStr(data.email, 3, 160) &&
+        isStr(data.displayName, 1, 120) &&
+        data.role in ['admin', 'staff', 'client'] &&
+        data.status in ['active', 'suspended'] &&
+        isValidStringList(data.permissions, 20) &&
+        isOptStr(data, 'inviteId', 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoleInvite(data) {
+      return data.keys().hasAll(['inviteId', 'email', 'fullName', 'role', 'permissions', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['inviteId', 'email', 'fullName', 'role', 'permissions', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.inviteId) &&
+        isStr(data.email, 3, 160) &&
+        isStr(data.fullName, 1, 120) &&
+        data.role == 'staff' &&
+        isValidStringList(data.permissions, 20) &&
+        data.status in ['pending', 'claimed', 'revoked'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClient(data) {
+      return data.keys().hasAll(['clientId', 'userId', 'fullName', 'dateOfBirth', 'gender', 'mobile', 'email', 'address', 'emergencyContactName', 'emergencyContactPhone', 'isMinor', 'heightCm', 'weightKg', 'fitnessGoal', 'qrCodeToken', 'membershipStatus', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['clientId', 'userId', 'fullName', 'dateOfBirth', 'gender', 'mobile', 'email', 'address', 'emergencyContactName', 'emergencyContactPhone', 'isMinor', 'guardianName', 'guardianPhone', 'guardianRelation', 'heightCm', 'weightKg', 'fitnessGoal', 'assignedTrainerId', 'assignedTrainerEmail', 'assignedTrainerName', 'qrCodeToken', 'membershipStatus', 'createdAt', 'updatedAt']) &&
+        isValidId(data.clientId) &&
+        isStr(data.userId, 0, 128) &&
+        isStr(data.fullName, 1, 120) &&
+        isStr(data.dateOfBirth, 4, 20) &&
+        data.gender in ['male', 'female', 'other'] &&
+        isStr(data.mobile, 5, 30) &&
+        isStr(data.email, 3, 160) &&
+        isStr(data.address, 0, 300) &&
+        isStr(data.emergencyContactName, 0, 120) &&
+        isStr(data.emergencyContactPhone, 0, 30) &&
+        data.isMinor is bool &&
+        isOptStr(data, 'guardianName', 120) &&
+        isOptStr(data, 'guardianPhone', 30) &&
+        isOptStr(data, 'guardianRelation', 60) &&
+        isNum(data.heightCm, 30, 300) &&
+        isNum(data.weightKg, 10, 400) &&
+        isStr(data.fitnessGoal, 0, 200) &&
+        isOptStr(data, 'assignedTrainerId', 128) &&
+        isOptStr(data, 'assignedTrainerEmail', 160) &&
+        isOptStr(data, 'assignedTrainerName', 120) &&
+        isStr(data.qrCodeToken, 8, 256) &&
+        data.membershipStatus in ['active', 'expired', 'pending', 'frozen', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMedicalRecord(data) {
+      return data.keys().hasAll(['clientId', 'userId', 'medicalHistory', 'cardiovascularConditions', 'bloodPressure', 'diabetes', 'asthma', 'thyroidConditions', 'pcos', 'previousInjuries', 'allergies', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['clientId', 'userId', 'assignedTrainerEmail', 'medicalHistory', 'cardiovascularConditions', 'bloodPressure', 'diabetes', 'asthma', 'thyroidConditions', 'pcos', 'previousInjuries', 'allergies', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.clientId) &&
+        isStr(data.userId, 0, 128) &&
+        isOptStr(data, 'assignedTrainerEmail', 160) &&
+        isStr(data.medicalHistory, 0, 1000) &&
+        isStr(data.cardiovascularConditions, 0, 400) &&
+        isStr(data.bloodPressure, 0, 60) &&
+        isStr(data.diabetes, 0, 120) &&
+        isStr(data.asthma, 0, 120) &&
+        isStr(data.thyroidConditions, 0, 120) &&
+        isStr(data.pcos, 0, 120) &&
+        isStr(data.previousInjuries, 0, 500) &&
+        isStr(data.allergies, 0, 400) &&
+        isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaff(data) {
+      return data.keys().hasAll(['staffId', 'fullName', 'email', 'mobile', 'designation', 'permissions', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['staffId', 'userId', 'fullName', 'email', 'mobile', 'designation', 'permissions', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.staffId) &&
+        isOptStr(data, 'userId', 128) &&
+        isStr(data.fullName, 1, 120) &&
+        isStr(data.email, 3, 160) &&
+        isStr(data.mobile, 0, 30) &&
+        isStr(data.designation, 1, 80) &&
+        isValidStringList(data.permissions, 20) &&
+        data.status in ['active', 'inactive'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrainer(data) {
+      return data.keys().hasAll(['trainerId', 'fullName', 'email', 'mobile', 'specialization', 'scheduleSummary', 'workingHoursTarget', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['trainerId', 'userId', 'fullName', 'email', 'mobile', 'specialization', 'scheduleSummary', 'workingHoursTarget', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.trainerId) &&
+        isOptStr(data, 'userId', 128) &&
+        isStr(data.fullName, 1, 120) &&
+        isStr(data.email, 3, 160) &&
+        isStr(data.mobile, 0, 30) &&
+        isStr(data.specialization, 1, 160) &&
+        isStr(data.scheduleSummary, 0, 240) &&
+        isNum(data.workingHoursTarget, 0, 100) &&
+        data.status in ['active', 'inactive'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMembershipPlan(data) {
+      return data.keys().hasAll(['planId', 'name', 'durationType', 'durationDays', 'price', 'description', 'hiveAppDiscountEligible', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['planId', 'name', 'durationType', 'durationDays', 'price', 'description', 'hiveAppDiscountEligible', 'isActive', 'createdAt', 'updatedAt']) &&
+        isValidId(data.planId) &&
+        isStr(data.name, 1, 100) &&
+        data.durationType in ['monthly', 'three_month', 'six_month', 'annual', 'custom'] &&
+        isNum(data.durationDays, 1, 3650) &&
+        isNum(data.price, 0, 1000000) &&
+        isStr(data.description, 0, 300) &&
+        data.hiveAppDiscountEligible is bool &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMembership(data) {
+      return data.keys().hasAll(['membershipId', 'clientId', 'userId', 'clientName', 'planId', 'planName', 'startDate', 'endDate', 'status', 'originalPrice', 'discountAmount', 'finalAmount', 'paidAmount', 'balanceDue', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['membershipId', 'clientId', 'userId', 'clientName', 'planId', 'planName', 'startDate', 'endDate', 'status', 'originalPrice', 'discountAmount', 'finalAmount', 'paidAmount', 'balanceDue', 'freezeReason', 'createdAt', 'updatedAt']) &&
+        isValidId(data.membershipId) &&
+        isValidId(data.clientId) &&
+        isStr(data.userId, 0, 128) &&
+        isStr(data.clientName, 1, 120) &&
+        isValidId(data.planId) &&
+        isStr(data.planName, 1, 100) &&
+        isStr(data.startDate, 4, 30) &&
+        isStr(data.endDate, 4, 30) &&
+        data.status in ['active', 'expired', 'pending', 'frozen', 'cancelled'] &&
+        isNum(data.originalPrice, 0, 1000000) &&
+        isNum(data.discountAmount, 0, 1000000) &&
+        isNum(data.finalAmount, 0, 1000000) &&
+        isNum(data.paidAmount, 0, 1000000) &&
+        isNum(data.balanceDue, 0, 1000000) &&
+        isOptStr(data, 'freezeReason', 200) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['paymentId', 'receiptNumber', 'clientId', 'userId', 'clientName', 'paymentMethod', 'originalAmount', 'discountPercent', 'discountAmount', 'finalAmount', 'paidAmount', 'balanceAfter', 'status', 'hiveAppDiscountApplied', 'recordedBy', 'dateKey', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['paymentId', 'receiptNumber', 'membershipId', 'clientId', 'userId', 'clientName', 'paymentMethod', 'originalAmount', 'discountPercent', 'discountAmount', 'finalAmount', 'paidAmount', 'balanceAfter', 'status', 'hiveAppDiscountApplied', 'razorpayOrderId', 'razorpayPaymentId', 'notes', 'recordedBy', 'dateKey', 'createdAt', 'updatedAt']) &&
+        isValidId(data.paymentId) &&
+        isStr(data.receiptNumber, 3, 64) &&
+        isOptStr(data, 'membershipId', 128) &&
+        isValidId(data.clientId) &&
+        isStr(data.userId, 0, 128) &&
+        isStr(data.clientName, 1, 120) &&
+        data.paymentMethod in ['cash', 'upi', 'razorpay_online'] &&
+        isNum(data.originalAmount, 0, 1000000) &&
+        isNum(data.discountPercent, 0, 100) &&
+        isNum(data.discountAmount, 0, 1000000) &&
+        isNum(data.finalAmount, 0, 1000000) &&
+        isNum(data.paidAmount, 0, 1000000) &&
+        isNum(data.balanceAfter, 0, 1000000) &&
+        data.status in ['completed', 'pending', 'refunded'] &&
+        data.hiveAppDiscountApplied is bool &&
+        isOptStr(data, 'razorpayOrderId', 128) &&
+        isOptStr(data, 'razorpayPaymentId', 128) &&
+        isOptStr(data, 'notes', 300) &&
+        isValidId(data.recordedBy) &&
+        isStr(data.dateKey, 7, 20) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['attendanceId', 'clientId', 'userId', 'clientName', 'dateKey', 'checkInTime', 'status', 'verifiedBy', 'qrVerified', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['attendanceId', 'clientId', 'userId', 'clientName', 'dateKey', 'checkInTime', 'checkOutTime', 'status', 'verifiedBy', 'qrVerified', 'createdAt', 'updatedAt']) &&
+        isValidId(data.attendanceId) &&
+        isValidId(data.clientId) &&
+        isStr(data.userId, 0, 128) &&
+        isStr(data.clientName, 1, 120) &&
+        isStr(data.dateKey, 8, 20) &&
+        isStr(data.checkInTime, 4, 40) &&
+        isOptStr(data, 'checkOutTime', 40) &&
+        data.status in ['checked_in', 'checked_out'] &&
+        isValidId(data.verifiedBy) &&
+        data.qrVerified is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkoutPlan(data) {
+      return data.keys().hasAll(['planId', 'clientId', 'clientUserId', 'clientName', 'trainerId', 'trainerName', 'title', 'goal', 'scheduleDays', 'exercisesText', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['planId', 'clientId', 'clientUserId', 'clientName', 'trainerId', 'trainerEmail', 'trainerName', 'title', 'goal', 'scheduleDays', 'exercisesText', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.planId) &&
+        isValidId(data.clientId) &&
+        isStr(data.clientUserId, 0, 128) &&
+        isStr(data.clientName, 1, 120) &&
+        isValidId(data.trainerId) &&
+        isOptStr(data, 'trainerEmail', 160) &&
+        isStr(data.trainerName, 1, 120) &&
+        isStr(data.title, 1, 140) &&
+        isStr(data.goal, 0, 200) &&
+        isStr(data.scheduleDays, 0, 160) &&
+        isStr(data.exercisesText, 1, 3000) &&
+        data.status in ['active', 'completed', 'archived'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkoutVideo(data) {
+      return data.keys().hasAll(['videoId', 'title', 'category', 'difficulty', 'durationMinutes', 'videoUrl', 'trainerId', 'trainerName', 'targetClientId', 'createdAt']) &&
+        data.keys().hasOnly(['videoId', 'title', 'category', 'difficulty', 'durationMinutes', 'videoUrl', 'thumbnailUrl', 'trainerId', 'trainerName', 'targetClientId', 'createdAt']) &&
+        isValidId(data.videoId) &&
+        isStr(data.title, 1, 140) &&
+        isStr(data.category, 1, 60) &&
+        data.difficulty in ['beginner', 'intermediate', 'advanced'] &&
+        isNum(data.durationMinutes, 1, 300) &&
+        isStr(data.videoUrl, 5, 600) &&
+        isOptStr(data, 'thumbnailUrl', 600) &&
+        isValidId(data.trainerId) &&
+        isStr(data.trainerName, 1, 120) &&
+        isStr(data.targetClientId, 1, 128) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFitnessProgress(data) {
+      return data.keys().hasAll(['progressId', 'clientId', 'userId', 'dateKey', 'weightKg', 'heightCm', 'bmi', 'workoutCompleted', 'loggedBy', 'createdAt']) &&
+        data.keys().hasOnly(['progressId', 'clientId', 'userId', 'assignedTrainerEmail', 'dateKey', 'weightKg', 'heightCm', 'bmi', 'chestCm', 'waistCm', 'hipsCm', 'armCm', 'thighCm', 'workoutCompleted', 'photoUrl', 'notes', 'loggedBy', 'createdAt']) &&
+        isValidId(data.progressId) &&
+        isValidId(data.clientId) &&
+        isStr(data.userId, 0, 128) &&
+        isOptStr(data, 'assignedTrainerEmail', 160) &&
+        isStr(data.dateKey, 8, 20) &&
+        isNum(data.weightKg, 10, 400) &&
+        isNum(data.heightCm, 30, 300) &&
+        isNum(data.bmi, 5, 100) &&
+        (!('chestCm' in data) || isNum(data.chestCm, 0, 300)) &&
+        (!('waistCm' in data) || isNum(data.waistCm, 0, 300)) &&
+        (!('hipsCm' in data) || isNum(data.hipsCm, 0, 300)) &&
+        (!('armCm' in data) || isNum(data.armCm, 0, 200)) &&
+        (!('thighCm' in data) || isNum(data.thighCm, 0, 200)) &&
+        data.workoutCompleted is bool &&
+        isOptStr(data, 'photoUrl', 600) &&
+        isOptStr(data, 'notes', 400) &&
+        isValidId(data.loggedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFollowUp(data) {
+      return data.keys().hasAll(['followUpId', 'leadName', 'phone', 'category', 'status', 'followUpDate', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['followUpId', 'leadName', 'phone', 'email', 'clientId', 'category', 'status', 'followUpDate', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.followUpId) &&
+        isStr(data.leadName, 1, 120) &&
+        isStr(data.phone, 0, 30) &&
+        isOptStr(data, 'email', 160) &&
+        isOptStr(data, 'clientId', 128) &&
+        data.category in ['new_enquiry', 'trial', 'interested', 'pending_membership', 'expired_membership', 'payment_reminder', 'renewal_reminder'] &&
+        data.status in ['open', 'contacted', 'converted', 'closed'] &&
+        isStr(data.followUpDate, 4, 30) &&
+        isStr(data.notes, 0, 600) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['notificationId', 'targetUserId', 'targetRole', 'category', 'title', 'message', 'isRead', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['notificationId', 'targetUserId', 'targetRole', 'category', 'title', 'message', 'isRead', 'createdBy', 'createdAt']) &&
+        isValidId(data.notificationId) &&
+        isStr(data.targetUserId, 1, 128) &&
+        data.targetRole in ['all', 'admin', 'staff', 'client'] &&
+        data.category in ['expiry', 'payment_success', 'payment_pending', 'attendance', 'workout', 'follow_up', 'renewal', 'announcement'] &&
+        isStr(data.title, 1, 140) &&
+        isStr(data.message, 1, 500) &&
+        data.isRead is bool &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStaffAttendance(data) {
+      return data.keys().hasAll(['recordId', 'staffId', 'userId', 'staffName', 'dateKey', 'recordType', 'hoursWorked', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['recordId', 'staffId', 'userId', 'staffName', 'dateKey', 'recordType', 'checkInTime', 'checkOutTime', 'hoursWorked', 'leaveReason', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.recordId) &&
+        isValidId(data.staffId) &&
+        isValidId(data.userId) &&
+        isStr(data.staffName, 1, 120) &&
+        isStr(data.dateKey, 8, 20) &&
+        data.recordType in ['shift', 'leave'] &&
+        isOptStr(data, 'checkInTime', 40) &&
+        isOptStr(data, 'checkOutTime', 40) &&
+        isNum(data.hoursWorked, 0, 24) &&
+        isOptStr(data, 'leaveReason', 240) &&
+        data.status in ['present', 'checked_out', 'on_leave'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrainerAttendance(data) {
+      return data.keys().hasAll(['recordId', 'trainerId', 'userId', 'trainerName', 'dateKey', 'checkInTime', 'hoursWorked', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['recordId', 'trainerId', 'userId', 'trainerName', 'dateKey', 'checkInTime', 'checkOutTime', 'hoursWorked', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.recordId) &&
+        isValidId(data.trainerId) &&
+        isValidId(data.userId) &&
+        isStr(data.trainerName, 1, 120) &&
+        isStr(data.dateKey, 8, 20) &&
+        isStr(data.checkInTime, 4, 40) &&
+        isOptStr(data, 'checkOutTime', 40) &&
+        isNum(data.hoursWorked, 0, 24) &&
+        data.status in ['checked_in', 'checked_out'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll(['expenseId', 'title', 'category', 'amount', 'dateKey', 'recordedBy', 'createdAt']) &&
+        data.keys().hasOnly(['expenseId', 'title', 'category', 'amount', 'dateKey', 'notes', 'recordedBy', 'createdAt']) &&
+        isValidId(data.expenseId) &&
+        isStr(data.title, 1, 140) &&
+        isStr(data.category, 1, 60) &&
+        isNum(data.amount, 0, 10000000) &&
+        isStr(data.dateKey, 8, 20) &&
+        isOptStr(data, 'notes', 300) &&
+        isValidId(data.recordedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAppSettings(data) {
+      return data.keys().hasAll(['settingId', 'gymName', 'hiveAppDiscountPercent', 'currencyCode', 'expiryReminderDays', 'allowClientSelfRegistration', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['settingId', 'gymName', 'hiveAppDiscountPercent', 'currencyCode', 'expiryReminderDays', 'allowClientSelfRegistration', 'updatedBy', 'updatedAt']) &&
+        isValidId(data.settingId) &&
+        isStr(data.gymName, 1, 100) &&
+        isNum(data.hiveAppDiscountPercent, 0, 50) &&
+        isStr(data.currencyCode, 3, 8) &&
+        isNum(data.expiryReminderDays, 1, 90) &&
+        data.allowClientSelfRegistration is bool &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Admins
+    match /admins/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(uid) && isValidAdmin(incoming()) &&
+        incoming().uid == uid &&
+        incoming().createdAt == request.time &&
+        ((isBootstrappedAdminEmail() && request.auth.uid == uid) || isAdmin());
+      allow update, delete: if isAdmin() && isValidId(uid);
+    }
+
+    // 2. Users (PII + RBAC)
+    match /users/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin() || isStaff());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(uid) && isValidUser(incoming()) &&
+        incoming().uid == uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (!isBootstrappedAdminEmail() && request.auth.uid == uid && incoming().role == 'client' && incoming().status == 'active' && incoming().permissions.size() == 0) ||
+          (
+            !isBootstrappedAdminEmail() &&
+            request.auth.uid == uid &&
+            incoming().role == 'staff' &&
+            'inviteId' in incoming() &&
+            isValidId(incoming().inviteId) &&
+            exists(/databases/$(database)/documents/role_invites/$(incoming().inviteId)) &&
+            get(/databases/$(database)/documents/role_invites/$(incoming().inviteId)).data.email == request.auth.token.email &&
+            get(/databases/$(database)/documents/role_invites/$(incoming().inviteId)).data.role == 'staff' &&
+            get(/databases/$(database)/documents/role_invites/$(incoming().inviteId)).data.permissions == incoming().permissions &&
+            get(/databases/$(database)/documents/role_invites/$(incoming().inviteId)).data.status == 'pending' &&
+            incoming().status == 'active'
+          )
+        );
+      allow update: if isVerified() && isValidId(uid) && isValidUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (request.auth.uid == uid && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // 3. Role Invites
+    match /role_invites/{inviteId} {
+      allow get: if isVerified() && isValidId(inviteId) && (isAdmin() || resource.data.email == request.auth.token.email);
+      allow list: if isVerified() && (isAdmin() || resource.data.email == request.auth.token.email);
+      allow create: if isVerified() && isValidId(inviteId) && isValidRoleInvite(incoming()) &&
+        incoming().inviteId == inviteId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerified() && isValidId(inviteId) && isValidRoleInvite(incoming()) &&
+        incoming().inviteId == existing().inviteId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            existing().status == 'pending' &&
+            existing().email == request.auth.token.email &&
+            incoming().status == 'claimed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(inviteId);
+    }
+
+    // 4. Clients
+    match /clients/{clientId} {
+      allow get: if isVerified() && isValidId(clientId) && (
+        isAdmin() ||
+        staffHasPerm('clients') ||
+        staffHasPerm('attendance') ||
+        staffHasPerm('memberships') ||
+        staffHasPerm('payments') ||
+        resource.data.userId == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        staffHasPerm('clients') ||
+        staffHasPerm('attendance') ||
+        staffHasPerm('memberships') ||
+        staffHasPerm('payments') ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isVerified() && isValidId(clientId) && isValidClient(incoming()) &&
+        incoming().clientId == clientId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          staffHasPerm('clients') ||
+          (incoming().userId == request.auth.uid && incoming().membershipStatus == 'pending')
+        );
+      allow update: if isVerified() && isValidId(clientId) && isValidClient(incoming()) &&
+        incoming().clientId == existing().clientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (staffHasPerm('clients') && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'dateOfBirth', 'gender', 'mobile', 'email', 'address', 'emergencyContactName', 'emergencyContactPhone', 'isMinor', 'guardianName', 'guardianPhone', 'guardianRelation', 'heightCm', 'weightKg', 'fitnessGoal', 'assignedTrainerId', 'assignedTrainerEmail', 'assignedTrainerName', 'membershipStatus', 'updatedAt'])) ||
+          ((staffHasPerm('memberships') || staffHasPerm('payments')) && incoming().diff(existing()).affectedKeys().hasOnly(['membershipStatus', 'updatedAt'])) ||
+          (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'mobile', 'address', 'emergencyContactName', 'emergencyContactPhone', 'heightCm', 'weightKg', 'fitnessGoal', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(clientId);
+    }
+
+    // 5. Medical Records (Restricted: Admin and Owner Client only)
+    match /medical_records/{clientId} {
+      allow get: if isVerified() && isValidId(clientId) && (
+        isAdmin() ||
+        resource.data.userId == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isVerified() && isValidId(clientId) && isValidMedicalRecord(incoming()) &&
+        incoming().clientId == clientId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          staffHasPerm('clients') ||
+          incoming().userId == request.auth.uid
+        );
+      allow update: if isVerified() && isValidId(clientId) && isValidMedicalRecord(incoming()) &&
+        incoming().clientId == existing().clientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['medicalHistory', 'cardiovascularConditions', 'bloodPressure', 'diabetes', 'asthma', 'thyroidConditions', 'pcos', 'previousInjuries', 'allergies', 'updatedBy', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(clientId);
+    }
+
+    // 6. Staff
+    match /staff/{staffId} {
+      allow get: if isVerified() && isValidId(staffId) && (isAdmin() || resource.data.email == request.auth.token.email);
+      allow list: if isVerified() && (isAdmin() || resource.data.email == request.auth.token.email);
+      allow create: if isVerified() && isValidId(staffId) && isValidStaff(incoming()) &&
+        incoming().staffId == staffId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerified() && isValidId(staffId) && isValidStaff(incoming()) &&
+        incoming().staffId == existing().staffId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (existing().email == request.auth.token.email && incoming().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'mobile', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    // 7. Trainers (Club coach directory managed by Admin, readable by Staff)
+    match /trainers/{trainerId} {
+      allow get: if isVerified() && isValidId(trainerId) && (isAdmin() || isStaff());
+      allow list: if isVerified() && (isAdmin() || isStaff());
+      allow create: if isVerified() && isValidId(trainerId) && isValidTrainer(incoming()) &&
+        incoming().trainerId == trainerId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerified() && isValidId(trainerId) && isValidTrainer(incoming()) &&
+        incoming().trainerId == existing().trainerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isAdmin() && isValidId(trainerId);
+    }
+
+    // 8. Membership Plans
+    match /membership_plans/{planId} {
+      allow get: if isVerified() && isValidId(planId) && (isAdmin() || isStaff() || resource.data.isActive == true);
+      allow list: if isVerified() && (isAdmin() || isStaff() || resource.data.isActive == true);
+      allow create: if isVerified() && isValidId(planId) && isValidMembershipPlan(incoming()) &&
+        incoming().planId == planId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || staffHasPerm('memberships'));
+      allow update: if isVerified() && isValidId(planId) && isValidMembershipPlan(incoming()) &&
+        incoming().planId == existing().planId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (staffHasPerm('memberships') && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'durationType', 'durationDays', 'price', 'description', 'hiveAppDiscountEligible', 'isActive', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(planId);
+    }
+
+    // 9. Memberships
+    match /memberships/{membershipId} {
+      allow get: if isVerified() && isValidId(membershipId) && (isAdmin() || staffHasPerm('memberships') || staffHasPerm('payments') || resource.data.userId == request.auth.uid);
+      allow list: if isVerified() && (isAdmin() || staffHasPerm('memberships') || staffHasPerm('payments') || resource.data.userId == request.auth.uid);
+      allow create: if isVerified() && isValidId(membershipId) && isValidMembership(incoming()) &&
+        incoming().membershipId == membershipId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          staffHasPerm('memberships') ||
+          (
+            incoming().userId == request.auth.uid &&
+            (
+              incoming().status == 'pending' ||
+              (
+                incoming().status == 'active' &&
+                getAfter(/databases/$(database)/documents/payments/$( 'pay_' + membershipId )).data.status == 'completed' &&
+                getAfter(/databases/$(database)/documents/payments/$( 'pay_' + membershipId )).data.userId == request.auth.uid &&
+                getAfter(/databases/$(database)/documents/payments/$( 'pay_' + membershipId )).data.paymentMethod == 'razorpay_online'
+              )
+            )
+          )
+        );
+      allow update: if isVerified() && isValidId(membershipId) && isValidMembership(incoming()) &&
+        incoming().membershipId == existing().membershipId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          ((staffHasPerm('memberships') || staffHasPerm('payments')) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'startDate', 'endDate', 'paidAmount', 'balanceDue', 'freezeReason', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(membershipId);
+    }
+
+    // 10. Payments (Admin-only full financials, staff with payments perm, client owns theirs)
+    match /payments/{paymentId} {
+      allow get: if isVerified() && isValidId(paymentId) && (isAdmin() || staffHasPerm('payments') || resource.data.userId == request.auth.uid);
+      allow list: if isVerified() && (isAdmin() || staffHasPerm('payments') || resource.data.userId == request.auth.uid);
+      allow create: if isVerified() && isValidId(paymentId) && isValidPayment(incoming()) &&
+        incoming().paymentId == paymentId &&
+        incoming().recordedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          staffHasPerm('payments') ||
+          (incoming().userId == request.auth.uid && incoming().paymentMethod == 'razorpay_online')
+        );
+      allow update: if isVerified() && isValidId(paymentId) && isValidPayment(incoming()) &&
+        incoming().paymentId == existing().paymentId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (staffHasPerm('payments') && existing().status == 'pending' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAmount', 'balanceAfter', 'notes', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(paymentId);
+    }
+
+    // 11. Client Attendance (QR check-in/out)
+    match /attendance/{attendanceId} {
+      allow get: if isVerified() && isValidId(attendanceId) && (isAdmin() || staffHasPerm('attendance') || resource.data.userId == request.auth.uid);
+      allow list: if isVerified() && (isAdmin() || staffHasPerm('attendance') || resource.data.userId == request.auth.uid);
+      allow create: if isVerified() && isValidId(attendanceId) && isValidAttendance(incoming()) &&
+        incoming().attendanceId == attendanceId &&
+        incoming().verifiedBy == request.auth.uid &&
+        incoming().qrVerified == true &&
+        incoming().status == 'checked_in' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || staffHasPerm('attendance'));
+      allow update: if isVerified() && isValidId(attendanceId) && isValidAttendance(incoming()) &&
+        incoming().attendanceId == existing().attendanceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            staffHasPerm('attendance') &&
+            existing().status == 'checked_in' &&
+            incoming().status == 'checked_out' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['checkOutTime', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(attendanceId);
+    }
+
+    // 12. Workout Plans
+    match /workout_plans/{planId} {
+      allow get: if isVerified() && isValidId(planId) && (
+        isAdmin() ||
+        staffHasPerm('clients') ||
+        resource.data.clientUserId == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        staffHasPerm('clients') ||
+        resource.data.clientUserId == request.auth.uid
+      );
+      allow create: if isVerified() && isValidId(planId) && isValidWorkoutPlan(incoming()) &&
+        incoming().planId == planId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || staffHasPerm('clients'));
+      allow update: if isVerified() && isValidId(planId) && isValidWorkoutPlan(incoming()) &&
+        incoming().planId == existing().planId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (staffHasPerm('clients') && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'goal', 'scheduleDays', 'exercisesText', 'status', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(planId);
+    }
+
+    // 13. Workout Videos
+    match /workout_videos/{videoId} {
+      allow get: if isVerified() && isValidId(videoId) && (
+        isAdmin() ||
+        staffHasPerm('clients') ||
+        resource.data.targetClientId == 'all' ||
+        resource.data.targetClientId == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        staffHasPerm('clients') ||
+        resource.data.targetClientId == 'all' ||
+        resource.data.targetClientId == request.auth.uid
+      );
+      allow create: if isVerified() && isValidId(videoId) && isValidWorkoutVideo(incoming()) &&
+        incoming().videoId == videoId &&
+        incoming().createdAt == request.time &&
+        (isAdmin() || staffHasPerm('clients'));
+      allow update, delete: if isVerified() && isValidId(videoId) && (isAdmin() || staffHasPerm('clients'));
+    }
+
+    // 14. Fitness Progress
+    match /fitness_progress/{progressId} {
+      allow get: if isVerified() && isValidId(progressId) && (
+        isAdmin() ||
+        staffHasPerm('clients') ||
+        resource.data.userId == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        staffHasPerm('clients') ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isVerified() && isValidId(progressId) && isValidFitnessProgress(incoming()) &&
+        incoming().progressId == progressId &&
+        incoming().loggedBy == request.auth.uid &&
+        incoming().createdAt == request.time && (
+          isAdmin() ||
+          staffHasPerm('clients') ||
+          incoming().userId == request.auth.uid
+        );
+      allow update: if isVerified() && isValidId(progressId) && isValidFitnessProgress(incoming()) &&
+        incoming().progressId == existing().progressId &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['workoutCompleted', 'notes', 'photoUrl'])) ||
+          (staffHasPerm('clients') && incoming().diff(existing()).affectedKeys().hasOnly(['weightKg', 'bmi', 'notes', 'workoutCompleted']))
+        );
+      allow delete: if isAdmin() && isValidId(progressId);
+    }
+
+    // 15. Follow-Ups
+    match /follow_ups/{followUpId} {
+      allow get: if isVerified() && isValidId(followUpId) && (isAdmin() || staffHasPerm('follow_ups'));
+      allow list: if isVerified() && (isAdmin() || staffHasPerm('follow_ups'));
+      allow create: if isVerified() && isValidId(followUpId) && isValidFollowUp(incoming()) &&
+        incoming().followUpId == followUpId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || staffHasPerm('follow_ups'));
+      allow update: if isVerified() && isValidId(followUpId) && isValidFollowUp(incoming()) &&
+        incoming().followUpId == existing().followUpId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (staffHasPerm('follow_ups') && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'followUpDate', 'notes', 'category', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(followUpId);
+    }
+
+    // 16. Notifications
+    match /notifications/{notificationId} {
+      allow get: if isVerified() && isValidId(notificationId) && (
+        isAdmin() ||
+        isStaff() ||
+        resource.data.targetUserId == request.auth.uid ||
+        resource.data.targetUserId == 'all'
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        isStaff() ||
+        resource.data.targetUserId == request.auth.uid ||
+        resource.data.targetUserId == 'all'
+      );
+      allow create: if isVerified() && isValidId(notificationId) && isValidNotification(incoming()) &&
+        incoming().notificationId == notificationId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (isAdmin() || isStaff() || incoming().targetUserId == request.auth.uid);
+      allow update: if isVerified() && isValidId(notificationId) && isValidNotification(incoming()) &&
+        incoming().notificationId == existing().notificationId &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (existing().targetUserId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']))
+        );
+      allow delete: if isAdmin() && isValidId(notificationId);
+    }
+
+    // 17. Staff Attendance
+    match /staff_attendance/{recordId} {
+      allow get: if isVerified() && isValidId(recordId) && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow list: if isVerified() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow create: if isVerified() && isValidId(recordId) && isValidStaffAttendance(incoming()) &&
+        incoming().recordId == recordId &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || isStaff());
+      allow update: if isVerified() && isValidId(recordId) && isValidStaffAttendance(incoming()) &&
+        incoming().recordId == existing().recordId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (existing().userId == request.auth.uid && existing().status == 'present' && incoming().diff(existing()).affectedKeys().hasOnly(['checkOutTime', 'hoursWorked', 'status', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(recordId);
+    }
+
+    // 18. Trainer Attendance (Admin-managed coach schedule logs)
+    match /trainer_attendance/{recordId} {
+      allow get: if isAdmin() && isValidId(recordId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(recordId) && isValidTrainerAttendance(incoming()) &&
+        incoming().recordId == recordId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update, delete: if isAdmin() && isValidId(recordId);
+    }
+
+    // 19. Expenses (Admin-only financials)
+    match /expenses/{expenseId} {
+      allow get: if isAdmin() && isValidId(expenseId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(expenseId) && isValidExpense(incoming()) &&
+        incoming().expenseId == expenseId &&
+        incoming().recordedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if isAdmin() && isValidId(expenseId);
+    }
+
+    // 20. App Settings
+    match /app_settings/{settingId} {
+      allow get: if isVerified() && isValidId(settingId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(settingId) && isValidAppSettings(incoming()) &&
+        incoming().settingId == settingId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+  }
+}
