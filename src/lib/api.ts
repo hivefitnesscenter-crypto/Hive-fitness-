@@ -1,4 +1,8 @@
-import { type UserRole } from '../types/hive';
+import {
+  type CheckInMethod,
+  type EntryValidationOutcome,
+  type UserRole,
+} from '../types/hive';
 import { auth } from './firebase';
 
 async function authHeaders(): Promise<HeadersInit> {
@@ -35,6 +39,25 @@ export async function apiVerifyUserRole(selectedRole: UserRole): Promise<{
   };
 }
 
+export async function apiCaptureAgreementContext(): Promise<{
+  dateKey: string;
+  acceptanceDateIST: string;
+  acceptanceTimeIST: string;
+  timeZone: string;
+  serverTimestampUtc: string;
+  ipAddress: string;
+}> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/agreements/capture-context', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({}),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Unable to capture agreement timestamp.');
+  return data;
+}
+
 export async function apiSignQr(clientId: string, qrCodeToken: string) {
   const headers = await authHeaders();
   const res = await fetch('/api/qr/sign', {
@@ -65,10 +88,71 @@ export async function apiVerifyQr(qrPayload: string) {
   };
 }
 
+export async function apiSendCheckInOtp(clientId: string) {
+  const headers = await authHeaders();
+  const res = await fetch('/api/otp/send', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ clientId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to send OTP.');
+  return data as {
+    sent: boolean;
+    maskedMobile: string;
+    expiresAt: number;
+    expiryMinutes: number;
+    maxAttempts: number;
+    deliveryMode: 'sms_gateway' | 'reception_dispatch';
+    previewOtp?: string;
+  };
+}
+
+export async function apiVerifyCheckInOtp(clientId: string, otp: string) {
+  const headers = await authHeaders();
+  const res = await fetch('/api/otp/verify', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ clientId, otp }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.verified) {
+    throw new Error(data.error || 'OTP verification failed.');
+  }
+  return data as { verified: boolean; clientId: string; verifiedAt: number };
+}
+
+export async function apiValidateGymEntry(payload: {
+  clientId: string;
+  method: CheckInMethod;
+  qrPayload?: string;
+  cardId?: string;
+  reason?: string;
+}) {
+  const headers = await authHeaders();
+  const res = await fetch('/api/checkin/validate', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok && res.status >= 500) {
+    throw new Error(data.error || 'Entry validation service error.');
+  }
+  return data as {
+    allowed: boolean;
+    outcome: EntryValidationOutcome;
+    message: string;
+    dateKey: string;
+    acceptanceDateIST: string;
+    acceptanceTimeIST: string;
+  };
+}
+
 export async function apiCalculatePricing(
   originalAmount: number,
   applyHiveDiscount: boolean,
-  discountPercent = 10,
+  discountPercent = 0,
 ) {
   const headers = await authHeaders();
   const res = await fetch('/api/payments/calculate', {

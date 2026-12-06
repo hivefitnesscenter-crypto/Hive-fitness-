@@ -1,6 +1,12 @@
 import { useState } from 'react';
-import { X } from 'lucide-react';
-import { calculateBmi, makeId, saveClientAndMedical } from '../../lib/hiveService';
+import { Upload, X } from 'lucide-react';
+import {
+  calculateBmi,
+  generateQrSecretToken,
+  makeId,
+  saveClientAndMedical,
+  uploadMediaFile,
+} from '../../lib/hiveService';
 import {
   type ClientProfile,
   type MedicalRecord,
@@ -37,7 +43,9 @@ export function ClientRegistrationModal({
 
   const [fullName, setFullName] = useState(existingClient?.fullName || prefillSelf?.displayName || '');
   const [dateOfBirth, setDateOfBirth] = useState(existingClient?.dateOfBirth || '1996-01-01');
-  const [gender, setGender] = useState<'male' | 'female' | 'other'>(existingClient?.gender || 'male');
+  const [gender, setGender] = useState<ClientProfile['gender']>(
+    existingClient?.gender || 'prefer_not_to_say',
+  );
   const [mobile, setMobile] = useState(existingClient?.mobile || '');
   const [email, setEmail] = useState(existingClient?.email || prefillSelf?.email || '');
   const [address, setAddress] = useState(existingClient?.address || '');
@@ -48,10 +56,15 @@ export function ClientRegistrationModal({
   const [guardianName, setGuardianName] = useState(existingClient?.guardianName || '');
   const [guardianPhone, setGuardianPhone] = useState(existingClient?.guardianPhone || '');
   const [guardianRelation, setGuardianRelation] = useState(existingClient?.guardianRelation || '');
+  const [photoUrl, setPhotoUrl] = useState(existingClient?.photoUrl || '');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   const [heightCm, setHeightCm] = useState(String(existingClient?.heightCm || 172));
   const [weightKg, setWeightKg] = useState(String(existingClient?.weightKg || 72));
   const [fitnessGoal, setFitnessGoal] = useState(existingClient?.fitnessGoal || 'Strength & Conditioning');
+  const [healthDeclarationSummary, setHealthDeclarationSummary] = useState(
+    existingClient?.healthDeclarationSummary || 'No known cardiovascular or chronic medical restrictions.',
+  );
   const [assignedTrainerId, setAssignedTrainerId] = useState(existingClient?.assignedTrainerId || '');
 
   const [medicalHistory, setMedicalHistory] = useState(existingMedical?.medicalHistory || 'None');
@@ -69,21 +82,34 @@ export function ClientRegistrationModal({
 
   const bmiPreview = calculateBmi(Number(weightKg) || 0, Number(heightCm) || 0);
 
+  async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingPhoto(true);
+    try {
+      const url = await uploadMediaFile('member_photos', file);
+      setPhotoUrl(url);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to upload member photo.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     setError(null);
 
     try {
-      const clientId = existingClient?.clientId || (prefillSelf ? prefillSelf.uid : makeId('cli'));
+      const clientId = existingClient?.clientId || makeId('cli');
       const linkedUid = existingClient?.userId || prefillSelf?.uid || '';
       const selectedTrainer = trainers.find((t) => t.trainerId === assignedTrainerId);
-      const qrCodeToken =
-        existingClient?.qrCodeToken ||
-        `HIVEQR_${Math.random().toString(36).slice(2, 10).toUpperCase()}_${Date.now().toString(36).toUpperCase()}`;
+      const qrCodeToken = existingClient?.qrCodeToken || generateQrSecretToken();
 
       const clientPayload: Omit<ClientProfile, 'createdAt' | 'updatedAt'> = {
         clientId,
+        memberCode: existingClient?.memberCode || '',
         userId: linkedUid,
         fullName,
         dateOfBirth,
@@ -97,13 +123,26 @@ export function ClientRegistrationModal({
         guardianName: isMinor ? guardianName : '',
         guardianPhone: isMinor ? guardianPhone : '',
         guardianRelation: isMinor ? guardianRelation : '',
+        photoUrl,
         heightCm: Number(heightCm) || 170,
         weightKg: Number(weightKg) || 70,
         fitnessGoal,
+        healthDeclarationSummary,
         assignedTrainerId: selectedTrainer?.trainerId || existingClient?.assignedTrainerId || '',
         assignedTrainerEmail: selectedTrainer?.email || existingClient?.assignedTrainerEmail || '',
         assignedTrainerName: selectedTrainer?.fullName || existingClient?.assignedTrainerName || '',
         qrCodeToken,
+        qrActive: Boolean(existingClient?.qrActive),
+        mobileVerificationActive: Boolean(existingClient?.mobileVerificationActive),
+        agreementAccepted: Boolean(existingClient?.agreementAccepted),
+        acceptedAgreementId: existingClient?.acceptedAgreementId || '',
+        acceptedAgreementVersion: existingClient?.acceptedAgreementVersion || '',
+        agreementAcceptedAt: existingClient?.agreementAcceptedAt || '',
+        entryAccessActive: Boolean(existingClient?.entryAccessActive),
+        currentPlanName: existingClient?.currentPlanName || '',
+        membershipStartDate: existingClient?.membershipStartDate || '',
+        membershipExpiryDate: existingClient?.membershipExpiryDate || '',
+        paymentStatus: existingClient?.paymentStatus || 'unpaid',
         membershipStatus: existingClient?.membershipStatus || 'pending',
       };
 
@@ -127,12 +166,13 @@ export function ClientRegistrationModal({
         client: clientPayload,
         medical: medicalPayload,
         isNew,
+        actorRole: currentUserRole,
       });
 
       await onSaved();
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to save client profile.');
+      setError(err instanceof Error ? err.message : 'Unable to save member profile.');
     } finally {
       setSaving(false);
     }
@@ -144,10 +184,10 @@ export function ClientRegistrationModal({
         <div className="px-6 py-4 border-b border-[#1E2028] flex items-center justify-between">
           <div>
             <h3 className="font-display text-lg font-semibold text-[#F4F5F7]">
-              {isNew ? 'Register New Client' : `Update Profile · ${existingClient?.fullName}`}
+              {isNew ? 'Register New Member' : `Update Member Profile · ${existingClient?.fullName}`}
             </h3>
             <p className="text-xs text-[#8D95A3]">
-              Complete anthropometric, emergency, and medical screening details
+              Personal, emergency contact, ID photo, and health declaration records
             </p>
           </div>
           <button
@@ -195,12 +235,13 @@ export function ClientRegistrationModal({
               </label>
 
               <label className="block space-y-1">
-                <span className="text-xs text-[#C0C5CE]">Gender *</span>
+                <span className="text-xs text-[#C0C5CE]">Gender (Optional)</span>
                 <select
                   value={gender}
-                  onChange={(e) => setGender(e.target.value as 'male' | 'female' | 'other')}
+                  onChange={(e) => setGender(e.target.value as ClientProfile['gender'])}
                   className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#D4AF37]"
                 >
+                  <option value="prefer_not_to_say">Prefer not to say</option>
                   <option value="male">Male</option>
                   <option value="female">Female</option>
                   <option value="other">Other</option>
@@ -220,10 +261,9 @@ export function ClientRegistrationModal({
               </label>
 
               <label className="block space-y-1">
-                <span className="text-xs text-[#C0C5CE]">Email *</span>
+                <span className="text-xs text-[#C0C5CE]">Email Address (Optional)</span>
                 <input
                   type="email"
-                  required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#D4AF37]"
@@ -231,9 +271,10 @@ export function ClientRegistrationModal({
               </label>
 
               <label className="block space-y-1">
-                <span className="text-xs text-[#C0C5CE]">Address</span>
+                <span className="text-xs text-[#C0C5CE]">Address *</span>
                 <input
                   type="text"
+                  required
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
                   className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#D4AF37]"
@@ -252,7 +293,7 @@ export function ClientRegistrationModal({
               </label>
 
               <label className="block space-y-1">
-                <span className="text-xs text-[#C0C5CE]">Emergency Contact Phone *</span>
+                <span className="text-xs text-[#C0C5CE]">Emergency Contact Number *</span>
                 <input
                   type="tel"
                   required
@@ -264,56 +305,76 @@ export function ClientRegistrationModal({
             </div>
           </div>
 
-          {/* Minor / Children's Fitness Registration */}
-          <div className="space-y-4 pt-2 border-t border-[#1E2028]">
-            <label className="flex items-center gap-3 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={isMinor}
-                onChange={(e) => setIsMinor(e.target.checked)}
-                className="w-4 h-4 accent-[#D4AF37]"
-              />
-              <span className="text-sm font-medium text-[#F4F5F7]">
-                Children&apos;s Fitness Registration (Under 18 — Guardian details required)
-              </span>
-            </label>
-
-            {isMinor && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-[#090A0D] border border-[#22242D] rounded-xl p-4">
-                <label className="block space-y-1">
-                  <span className="text-xs text-[#C0C5CE]">Guardian Full Name *</span>
-                  <input
-                    type="text"
-                    required={isMinor}
-                    value={guardianName}
-                    onChange={(e) => setGuardianName(e.target.value)}
-                    className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
+          {/* Photo & Minor */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[#1E2028]">
+            <div className="space-y-1.5">
+              <span className="text-xs text-[#C0C5CE]">Member Photo (ID Card)</span>
+              <div className="flex items-center gap-3">
+                {photoUrl && (
+                  <img
+                    src={photoUrl}
+                    alt="Member"
+                    className="w-12 h-12 rounded-xl object-cover border border-[#D4AF37]/40"
                   />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs text-[#C0C5CE]">Guardian Phone *</span>
-                  <input
-                    type="tel"
-                    required={isMinor}
-                    value={guardianPhone}
-                    onChange={(e) => setGuardianPhone(e.target.value)}
-                    className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs text-[#C0C5CE]">Relationship *</span>
-                  <input
-                    type="text"
-                    required={isMinor}
-                    value={guardianRelation}
-                    onChange={(e) => setGuardianRelation(e.target.value)}
-                    placeholder="Parent / Legal Guardian"
-                    className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
-                  />
+                )}
+                <label className="min-h-[40px] px-3 py-2 rounded-xl bg-[#171921] border border-[#272932] text-xs font-medium text-[#C0C5CE] inline-flex items-center gap-2 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{uploadingPhoto ? 'Uploading...' : 'Upload Photo'}</span>
+                  <input type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
                 </label>
               </div>
-            )}
+            </div>
+
+            <div className="flex items-center">
+              <label className="flex items-center gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isMinor}
+                  onChange={(e) => setIsMinor(e.target.checked)}
+                  className="w-4 h-4 accent-[#D4AF37]"
+                />
+                <span className="text-xs font-medium text-[#F4F5F7]">
+                  Minor Registration (Under 18 — Guardian required)
+                </span>
+              </label>
+            </div>
           </div>
+
+          {isMinor && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-[#090A0D] border border-[#22242D] rounded-xl p-4">
+              <label className="block space-y-1">
+                <span className="text-xs text-[#C0C5CE]">Guardian Full Name *</span>
+                <input
+                  type="text"
+                  required={isMinor}
+                  value={guardianName}
+                  onChange={(e) => setGuardianName(e.target.value)}
+                  className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-[#C0C5CE]">Guardian Phone *</span>
+                <input
+                  type="tel"
+                  required={isMinor}
+                  value={guardianPhone}
+                  onChange={(e) => setGuardianPhone(e.target.value)}
+                  className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-[#C0C5CE]">Relationship *</span>
+                <input
+                  type="text"
+                  required={isMinor}
+                  value={guardianRelation}
+                  onChange={(e) => setGuardianRelation(e.target.value)}
+                  placeholder="Parent / Legal Guardian"
+                  className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
+                />
+              </label>
+            </div>
+          )}
 
           {/* Physical Metrics & Trainer */}
           <div className="space-y-4 pt-2 border-t border-[#1E2028]">
@@ -385,6 +446,17 @@ export function ClientRegistrationModal({
                 </label>
               )}
             </div>
+
+            <label className="block space-y-1">
+              <span className="text-xs text-[#C0C5CE]">Relevant Health Declaration Summary *</span>
+              <input
+                type="text"
+                required
+                value={healthDeclarationSummary}
+                onChange={(e) => setHealthDeclarationSummary(e.target.value)}
+                className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
+              />
+            </label>
           </div>
 
           {/* Medical Screening */}
@@ -492,7 +564,7 @@ export function ClientRegistrationModal({
               disabled={saving}
               className="min-h-[44px] px-6 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] font-semibold text-sm hover:opacity-95 disabled:opacity-60 cursor-pointer"
             >
-              {saving ? 'Saving...' : isNew ? 'Save Client Profile' : 'Update Profile'}
+              {saving ? 'Saving...' : isNew ? 'Save Member Profile' : 'Update Profile'}
             </button>
           </div>
         </form>

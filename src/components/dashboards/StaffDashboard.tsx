@@ -1,17 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Clock,
   CreditCard,
+  FileCheck2,
+  IdCard,
   PhoneCall,
   Plus,
   QrCode,
+  Search,
   Shield,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import {
   checkOutStaffAttendance,
   createStaffAttendance,
+  fetchAgreementAcceptances,
   fetchAppSettings,
   fetchAttendanceRecords,
   fetchClients,
@@ -19,14 +24,19 @@ import {
   fetchMembershipPlans,
   fetchMemberships,
   fetchPayments,
+  fetchPhysicalIdCards,
   fetchStaffAttendance,
   fetchTrainersList,
+  issuePhysicalIdCard,
   makeId,
+  nowTimeIST,
   saveFollowUp,
   todayDateKey,
   updateMembershipStatus,
+  updatePaymentRecord,
 } from '../../lib/hiveService';
 import {
+  type AgreementAcceptanceRecord,
   type AppSettings,
   type AttendanceRecord,
   type ClientMembership,
@@ -35,15 +45,19 @@ import {
   type MembershipPlan,
   type NotificationItem,
   type PaymentRecord,
+  type PhysicalIdCard,
   type StaffAttendanceRecord,
   type StaffPermission,
   type TrainerProfile,
   type UserProfile,
 } from '../../types/hive';
 import { AppShell, type NavTab } from '../AppShell';
+import { AgreementViewerModal } from '../modules/AgreementViewerModal';
 import { ClientRegistrationModal } from '../modules/ClientRegistrationModal';
+import { MemberActivationWizard } from '../modules/MemberActivationWizard';
 import { PaymentCheckoutModal } from '../modules/PaymentCheckoutModal';
-import { QrScannerModal } from '../modules/QrScannerModal';
+import { PhysicalIdCardModal } from '../modules/PhysicalIdCardModal';
+import { ReceptionCheckInPanel } from '../modules/ReceptionCheckInPanel';
 import { ReceiptModal } from '../modules/ReceiptModal';
 
 interface StaffDashboardProps {
@@ -54,9 +68,10 @@ interface StaffDashboardProps {
 }
 
 const STAFF_TABS: NavTab[] = [
-  { id: 'desk', label: 'Desk & Shift', icon: Activity },
-  { id: 'clients', label: 'Clients', icon: Users },
-  { id: 'attendance', label: 'Attendance', icon: QrCode },
+  { id: 'desk', label: 'Reception Desk', icon: Activity },
+  { id: 'checkin', label: '4-Way Check-In', icon: QrCode },
+  { id: 'clients', label: 'Members', icon: Users },
+  { id: 'idcards', label: 'ID Cards', icon: IdCard },
   { id: 'memberships', label: 'Memberships', icon: Shield },
   { id: 'payments', label: 'Payments', icon: CreditCard },
   { id: 'followups', label: 'Follow-Ups', icon: PhoneCall },
@@ -71,10 +86,13 @@ export function StaffDashboard({
   const [activeTab, setActiveTab] = useState('desk');
   const [settings, setSettings] = useState<AppSettings>({
     settingId: 'global',
-    gymName: 'HIVE FITNESS',
+    gymName: 'HIGH FITNESS',
     hiveAppDiscountPercent: 10,
     currencyCode: 'INR',
     expiryReminderDays: 7,
+    otpExpiryMinutes: 5,
+    otpMaxAttempts: 3,
+    activeAgreementVersion: 'HF-MA-V1.0',
     allowClientSelfRegistration: true,
     updatedBy: 'system',
   });
@@ -84,14 +102,21 @@ export function StaffDashboard({
   const [memberships, setMemberships] = useState<ClientMembership[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [idCards, setIdCards] = useState<PhysicalIdCard[]>([]);
+  const [acceptances, setAcceptances] = useState<AgreementAcceptanceRecord[]>([]);
   const [followUps, setFollowUps] = useState<FollowUpRecord[]>([]);
   const [staffShifts, setStaffShifts] = useState<StaffAttendanceRecord[]>([]);
 
+  const [memberSearch, setMemberSearch] = useState('');
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardClient, setWizardClient] = useState<ClientProfile | null>(null);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
   const [clientModalOpen, setClientModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientProfile | null>(null);
-  const [qrOpen, setQrOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [receiptPayment, setReceiptPayment] = useState<PaymentRecord | null>(null);
+  const [viewingCard, setViewingCard] = useState<{ card: PhysicalIdCard; client: ClientProfile } | null>(null);
+  const [viewingAcceptance, setViewingAcceptance] = useState<AgreementAcceptanceRecord | null>(null);
 
   const [leaveReason, setLeaveReason] = useState('');
   const [fuName, setFuName] = useState('');
@@ -113,8 +138,10 @@ export function StaffDashboard({
       fetchTrainersList().then(setTrainers),
       fetchMembershipPlans(false).then(setPlans),
       fetchStaffAttendance('staff', userProfile.uid).then(setStaffShifts),
+      fetchAgreementAcceptances('staff', userProfile.uid).then(setAcceptances).catch(() => {}),
+      fetchPhysicalIdCards('staff', userProfile.uid).then(setIdCards).catch(() => {}),
     ];
-    if (hasPerm('clients')) {
+    if (hasPerm('clients') || hasPerm('attendance')) {
       tasks.push(
         fetchClients({ role: 'staff', uid: userProfile.uid, email: userProfile.email }).then(setClients),
       );
@@ -141,8 +168,19 @@ export function StaffDashboard({
   const today = todayDateKey();
   const activeShift = staffShifts.find((s) => s.dateKey === today && s.status === 'present');
 
+  const filteredClients = useMemo(() => {
+    const q = memberSearch.trim().toLowerCase();
+    if (!q) return clients;
+    return clients.filter(
+      (c) =>
+        c.fullName.toLowerCase().includes(q) ||
+        c.mobile.toLowerCase().includes(q) ||
+        (c.memberCode || '').toLowerCase().includes(q) ||
+        c.email.toLowerCase().includes(q),
+    );
+  }, [clients, memberSearch]);
+
   async function handleStaffCheckIn() {
-    const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     await createStaffAttendance({
       recordId: makeId('satt'),
       staffId: userProfile.uid,
@@ -150,7 +188,7 @@ export function StaffDashboard({
       staffName: userProfile.displayName,
       dateKey: today,
       recordType: 'shift',
-      checkInTime: nowStr,
+      checkInTime: nowTimeIST(),
       hoursWorked: 0,
       status: 'present',
     });
@@ -159,8 +197,7 @@ export function StaffDashboard({
 
   async function handleStaffCheckOut() {
     if (!activeShift) return;
-    const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    await checkOutStaffAttendance(activeShift.recordId, nowStr, 8);
+    await checkOutStaffAttendance(activeShift.recordId, nowTimeIST(), 8);
     await loadData();
   }
 
@@ -185,7 +222,7 @@ export function StaffDashboard({
     if (!hasPerm(perm)) {
       return (
         <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-8 text-center text-sm text-[#8D95A3]">
-          Your account does not currently have the <strong className="text-[#E6C667]">{perm}</strong> permission. Ask the Admin to enable it in Staff Management.
+          Your account does not currently have the <strong className="text-[#E6C667]">{perm}</strong> permission. Ask the Admin to enable it.
         </div>
       );
     }
@@ -201,33 +238,72 @@ export function StaffDashboard({
       notifications={notifications}
       onMarkNotificationRead={onMarkNotificationRead}
       onSignOut={onSignOut}
+      logoUrl={settings.logoUrl}
+      gymName={settings.gymName}
     >
-      {/* DESK & SHIFT TAB */}
+      {/* RECEPTION DESK TAB */}
       {activeTab === 'desk' && (
         <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="font-display text-xl font-bold text-[#F4F5F7]">
+                HIGH FITNESS Reception Desk
+              </h1>
+              <p className="text-xs text-[#8D95A3]">
+                Instant member lookup, onboarding activation wizard, 4-way entry check-in &amp; billing
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2.5">
+              {hasPerm('clients') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWizardClient(null);
+                    setWizardStep(1);
+                    setWizardOpen(true);
+                  }}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] text-xs font-semibold flex items-center gap-2 cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>New Member Activation Wizard</span>
+                </button>
+              )}
+              {hasPerm('attendance') && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('checkin')}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[#171921] border border-[#D4AF37]/40 text-[#E6C667] text-xs font-semibold flex items-center gap-2 cursor-pointer"
+                >
+                  <QrCode className="w-4 h-4" />
+                  <span>Open Check-In Terminal</span>
+                </button>
+              )}
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-4">
-              <div className="text-xs text-[#8D95A3]">Registered Clients</div>
+              <div className="text-xs text-[#8D95A3]">Registered Members</div>
               <div className="font-mono tabular-nums text-2xl font-bold text-[#F4F5F7] mt-1">
                 {clients.length}
               </div>
             </div>
             <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-4">
-              <div className="text-xs text-[#8D95A3]">Today&apos;s Check-Ins</div>
+              <div className="text-xs text-[#8D95A3]">Today&apos;s Entry Logs</div>
               <div className="font-mono tabular-nums text-2xl font-bold text-[#E6C667] mt-1">
                 {attendance.filter((a) => a.dateKey === today).length}
               </div>
             </div>
             <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-4">
-              <div className="text-xs text-[#8D95A3]">Expiring / Expired</div>
+              <div className="text-xs text-[#8D95A3]">Pending Payments</div>
               <div className="font-mono tabular-nums text-2xl font-bold text-[#FCA5A5] mt-1">
-                {memberships.filter((m) => m.status === 'expired').length}
+                {payments.filter((p) => p.status === 'pending').length}
               </div>
             </div>
             <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-4">
-              <div className="text-xs text-[#8D95A3]">Open Follow-Ups</div>
-              <div className="font-mono tabular-nums text-2xl font-bold text-[#F4F5F7] mt-1">
-                {followUps.filter((f) => f.status === 'open').length}
+              <div className="text-xs text-[#8D95A3]">Active ID Cards</div>
+              <div className="font-mono tabular-nums text-2xl font-bold text-[#86EFAC] mt-1">
+                {idCards.filter((c) => c.status === 'active').length}
               </div>
             </div>
           </div>
@@ -238,7 +314,7 @@ export function StaffDashboard({
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-base font-semibold text-[#F4F5F7] flex items-center gap-2">
                   <Clock className="w-4 h-4 text-[#D4AF37]" />
-                  <span>Staff Shift Attendance</span>
+                  <span>Staff Shift Attendance (IST)</span>
                 </h3>
                 {!activeShift ? (
                   <button
@@ -297,52 +373,52 @@ export function StaffDashboard({
         </div>
       )}
 
-      {/* CLIENTS TAB */}
-      {activeTab === 'clients' && (
-        <PermissionGate perm="clients">
-          <div className="space-y-4">
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingClient(null);
-                  setClientModalOpen(true);
-                }}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Register New Client</span>
-              </button>
-            </div>
+      {/* 4-WAY CHECK-IN TAB */}
+      {activeTab === 'checkin' && (
+        <PermissionGate perm="attendance">
+          <div className="space-y-6">
+            <ReceptionCheckInPanel
+              clients={clients}
+              idCards={idCards}
+              staffUid={userProfile.uid}
+              staffName={userProfile.displayName}
+              staffRole="staff"
+              canManualOverride={hasPerm('manual_override') || hasPerm('attendance')}
+              onCheckInCompleted={loadData}
+            />
+
             <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl overflow-x-auto">
+              <div className="px-5 py-4 border-b border-[#1E2028] font-display text-sm font-semibold text-[#F4F5F7]">
+                Recent Reception Attendance Logs
+              </div>
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-[#1E2028] text-[#8D95A3]">
                     <th className="py-3 px-4">Member</th>
-                    <th className="py-3 px-4">Mobile</th>
-                    <th className="py-3 px-4">Membership</th>
-                    <th className="py-3 px-4 text-right">Edit</th>
+                    <th className="py-3 px-4">Method</th>
+                    <th className="py-3 px-4">Date</th>
+                    <th className="py-3 px-4">In / Out (IST)</th>
+                    <th className="py-3 px-4">Outcome</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1A1C23]">
-                  {clients.map((c) => (
-                    <tr key={c.clientId}>
-                      <td className="py-3 px-4 font-medium text-[#F4F5F7]">{c.fullName}</td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-[#C0C5CE]">{c.mobile}</td>
-                      <td className="py-3 px-4 uppercase text-[#E6C667] font-semibold">
-                        {c.membershipStatus}
+                  {attendance.slice(0, 25).map((a) => (
+                    <tr key={a.attendanceId}>
+                      <td className="py-3 px-4 font-medium text-[#F4F5F7]">
+                        {a.clientName}{' '}
+                        {a.memberCode && (
+                          <span className="font-mono text-[#E6C667]">({a.memberCode})</span>
+                        )}
                       </td>
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingClient(c);
-                            setClientModalOpen(true);
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-[#171921] text-[#F4F5F7] cursor-pointer"
-                        >
-                          Edit Profile
-                        </button>
+                      <td className="py-3 px-4 uppercase text-[#C0C5CE]">
+                        {(a.checkInMethod || 'qr').replace('_', ' ')}
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-[#C0C5CE]">{a.dateKey}</td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-[#86EFAC]">
+                        {a.checkInTime} {a.checkOutTime ? `→ ${a.checkOutTime}` : ''}
+                      </td>
+                      <td className="py-3 px-4 uppercase font-semibold text-[#E6C667]">
+                        {a.resultStatus || a.status.replace('_', ' ')}
                       </td>
                     </tr>
                   ))}
@@ -353,51 +429,217 @@ export function StaffDashboard({
         </PermissionGate>
       )}
 
-      {/* ATTENDANCE TAB */}
-      {activeTab === 'attendance' && (
-        <PermissionGate perm="attendance">
+      {/* MEMBERS TAB */}
+      {activeTab === 'clients' && (
+        <PermissionGate perm="clients">
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
-                Client QR Check-In / Out Logs
-              </h3>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="relative flex-1 min-w-[220px] max-w-sm">
+                <Search className="w-4 h-4 text-[#7D8594] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                  placeholder="Search member name, mobile, Member ID..."
+                  className="w-full min-h-[44px] bg-[#0F1014] border border-[#272932] rounded-xl pl-9 pr-3 py-2 text-sm text-[#F4F5F7]"
+                />
+              </div>
+
               <button
                 type="button"
-                onClick={() => setQrOpen(true)}
+                onClick={() => {
+                  setWizardClient(null);
+                  setWizardStep(1);
+                  setWizardOpen(true);
+                }}
                 className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
-                <QrCode className="w-4 h-4" />
-                <span>Open QR Scanner</span>
+                <Plus className="w-4 h-4" />
+                <span>Onboard New Member</span>
               </button>
             </div>
+
             <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-[#1E2028] text-[#8D95A3]">
-                    <th className="py-3 px-4">Member</th>
-                    <th className="py-3 px-4">Date</th>
-                    <th className="py-3 px-4">Check In</th>
-                    <th className="py-3 px-4">Check Out</th>
-                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Member ID &amp; Name</th>
+                    <th className="py-3 px-4">Mobile</th>
+                    <th className="py-3 px-4">Plan &amp; Expiry</th>
+                    <th className="py-3 px-4">Agreement &amp; Entry</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1A1C23]">
-                  {attendance.map((a) => (
-                    <tr key={a.attendanceId}>
-                      <td className="py-3 px-4 font-medium text-[#F4F5F7]">{a.clientName}</td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-[#C0C5CE]">{a.dateKey}</td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-[#86EFAC]">{a.checkInTime}</td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-[#C0C5CE]">{a.checkOutTime || '—'}</td>
-                      <td className="py-3 px-4 uppercase font-semibold text-[#E6C667]">
-                        {a.status.replace('_', ' ')}
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredClients.map((c) => {
+                    const acc = acceptances.find((a) => a.clientId === c.clientId);
+                    const card = idCards.find((id) => id.clientId === c.clientId && id.status === 'active');
+                    return (
+                      <tr key={c.clientId}>
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-[#F4F5F7]">{c.fullName}</div>
+                          <div className="font-mono text-[#E6C667]">{c.memberCode || 'Not Assigned'}</div>
+                        </td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-[#C0C5CE]">{c.mobile}</td>
+                        <td className="py-3 px-4">
+                          <div className="text-[#F4F5F7]">{c.currentPlanName || 'No Plan'}</div>
+                          <div className="font-mono text-[#8D95A3]">
+                            {c.membershipExpiryDate ? `Exp: ${c.membershipExpiryDate}` : c.membershipStatus}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className={c.agreementAccepted ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'}>
+                            {c.agreementAccepted ? `Accepted (${c.acceptedAgreementVersion || 'V1.0'})` : 'Pending Agreement'}
+                          </div>
+                          <div className="text-[#8D95A3]">
+                            Access: {c.entryAccessActive ? 'ACTIVE' : 'LOCKED'}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                          {!c.agreementAccepted && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWizardClient(c);
+                                setWizardStep(c.paymentStatus === 'completed' ? 4 : 2);
+                                setWizardOpen(true);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] font-semibold cursor-pointer"
+                            >
+                              Activate
+                            </button>
+                          )}
+                          {acc && (
+                            <button
+                              type="button"
+                              onClick={() => setViewingAcceptance(acc)}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#171921] text-[#E6C667] cursor-pointer"
+                            >
+                              Agreement
+                            </button>
+                          )}
+                          {card && (
+                            <button
+                              type="button"
+                              onClick={() => setViewingCard({ card, client: c })}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#171921] text-[#86EFAC] cursor-pointer"
+                            >
+                              ID Card
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingClient(c);
+                              setClientModalOpen(true);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#171921] text-[#F4F5F7] cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           </div>
         </PermissionGate>
+      )}
+
+      {/* PHYSICAL ID CARDS TAB */}
+      {activeTab === 'idcards' && (
+        <div className="space-y-4">
+          <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-base font-bold text-[#F4F5F7]">
+                Physical ID Card Management
+              </h3>
+              <p className="text-xs text-[#8D95A3]">
+                Cards can only be issued after Digital Membership Agreement acceptance. Lost/replaced cards rotate QR tokens automatically.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {idCards.map((card) => {
+              const member = clients.find((c) => c.clientId === card.clientId);
+              return (
+                <div
+                  key={card.cardId}
+                  className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-4 space-y-3 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-sm text-[#F4F5F7]">{card.memberName}</div>
+                      <div className="font-mono text-[#E6C667]">{card.memberCode}</div>
+                    </div>
+                    <span
+                      className={`uppercase font-semibold ${
+                        card.status === 'active' ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'
+                      }`}
+                    >
+                      {card.status}
+                    </span>
+                  </div>
+                  <div className="text-[#8D95A3]">
+                    Card #: <span className="font-mono text-[#C0C5CE]">{card.cardNumber}</span> · Exp:{' '}
+                    <span className="font-mono">{card.expiryDate}</span>
+                  </div>
+                  {member && (
+                    <button
+                      type="button"
+                      onClick={() => setViewingCard({ card, client: member })}
+                      className="w-full min-h-[40px] rounded-xl bg-[#171921] border border-[#D4AF37]/40 text-[#E6C667] font-semibold cursor-pointer"
+                    >
+                      View / Print / Manage Card
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Members eligible for a card without one */}
+          {(hasPerm('id_cards') || hasPerm('clients')) && (
+            <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-3">
+              <h4 className="font-display text-sm font-semibold text-[#F4F5F7]">
+                Eligible Members Awaiting Physical ID Card
+              </h4>
+              <div className="divide-y divide-[#1E2028] text-xs">
+                {clients
+                  .filter(
+                    (c) =>
+                      c.agreementAccepted &&
+                      !idCards.some((card) => card.clientId === c.clientId && card.status === 'active'),
+                  )
+                  .map((c) => (
+                    <div key={c.clientId} className="py-2.5 flex items-center justify-between">
+                      <span>
+                        {c.fullName} ({c.memberCode})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const newCard = await issuePhysicalIdCard({
+                            client: c,
+                            actorUid: userProfile.uid,
+                            actorRole: 'staff',
+                          });
+                          await loadData();
+                          setViewingCard({ card: newCard, client: c });
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] font-semibold cursor-pointer"
+                      >
+                        Issue Physical ID Card
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
       {/* MEMBERSHIPS TAB */}
@@ -410,7 +652,7 @@ export function StaffDashboard({
                 onClick={() => setCheckoutOpen(true)}
                 className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] text-xs font-semibold cursor-pointer"
               >
-                Create Membership &amp; Bill
+                Create Renewal / Membership Bill
               </button>
             </div>
             <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl overflow-x-auto">
@@ -419,7 +661,8 @@ export function StaffDashboard({
                   <tr className="border-b border-[#1E2028] text-[#8D95A3]">
                     <th className="py-3 px-4">Member</th>
                     <th className="py-3 px-4">Plan</th>
-                    <th className="py-3 px-4">Dates</th>
+                    <th className="py-3 px-4">Validity</th>
+                    <th className="py-3 px-4">Balance</th>
                     <th className="py-3 px-4">Status</th>
                     <th className="py-3 px-4 text-right">Action</th>
                   </tr>
@@ -430,7 +673,10 @@ export function StaffDashboard({
                       <td className="py-3 px-4 font-medium text-[#F4F5F7]">{m.clientName}</td>
                       <td className="py-3 px-4 text-[#C0C5CE]">{m.planName}</td>
                       <td className="py-3 px-4 font-mono tabular-nums text-[#8D95A3]">
-                        {m.startDate} to {m.endDate}
+                        {m.startDate} → {m.endDate}
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-[#FCA5A5]">
+                        {settings.currencyCode} {m.balanceDue}
                       </td>
                       <td className="py-3 px-4 uppercase font-semibold text-[#E6C667]">{m.status}</td>
                       <td className="py-3 px-4 text-right space-x-2">
@@ -438,7 +684,16 @@ export function StaffDashboard({
                           <button
                             type="button"
                             onClick={async () => {
-                              await updateMembershipStatus(m.membershipId, m.clientId, 'frozen', 'Staff freeze');
+                              await updateMembershipStatus(
+                                m.membershipId,
+                                m.clientId,
+                                'frozen',
+                                'Reception freeze',
+                                true,
+                                userProfile.uid,
+                                'staff',
+                                m.clientName,
+                              );
                               await loadData();
                             }}
                             className="px-2.5 py-1 rounded-lg bg-[#171921] text-[#C0C5CE] cursor-pointer"
@@ -476,30 +731,57 @@ export function StaffDashboard({
                     <th className="py-3 px-4">Receipt</th>
                     <th className="py-3 px-4">Member</th>
                     <th className="py-3 px-4">Method</th>
-                    <th className="py-3 px-4">Paid</th>
-                    <th className="py-3 px-4 text-right">Receipt</th>
+                    <th className="py-3 px-4">Paid / Balance</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1A1C23]">
-                  {payments.map((p) => (
-                    <tr key={p.paymentId}>
-                      <td className="py-3 px-4 font-mono text-[#E6C667]">{p.receiptNumber}</td>
-                      <td className="py-3 px-4 text-[#F4F5F7]">{p.clientName}</td>
-                      <td className="py-3 px-4 uppercase text-[#C0C5CE]">{p.paymentMethod}</td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-[#F4F5F7]">
-                        {settings.currencyCode} {p.paidAmount}
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setReceiptPayment(p)}
-                          className="px-3 py-1 rounded-lg bg-[#171921] text-[#F4F5F7] cursor-pointer"
-                        >
-                          View Receipt
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {payments.map((p) => {
+                    const member = clients.find((c) => c.clientId === p.clientId);
+                    return (
+                      <tr key={p.paymentId}>
+                        <td className="py-3 px-4 font-mono text-[#E6C667]">{p.receiptNumber}</td>
+                        <td className="py-3 px-4 text-[#F4F5F7]">{p.clientName}</td>
+                        <td className="py-3 px-4 uppercase text-[#C0C5CE]">{p.paymentMethod}</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-[#F4F5F7]">
+                          {settings.currencyCode} {p.paidAmount} / Bal {p.balanceAfter}
+                        </td>
+                        <td className="py-3 px-4 uppercase font-semibold text-[#86EFAC]">
+                          {p.status}
+                        </td>
+                        <td className="py-3 px-4 text-right space-x-2">
+                          {p.status === 'pending' && p.balanceAfter > 0 && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await updatePaymentRecord({
+                                  payment: p,
+                                  additionalPaid: p.balanceAfter,
+                                  transactionRef: `DESK-${Date.now().toString().slice(-5)}`,
+                                  notes: 'Settled in full at reception',
+                                  actorUid: userProfile.uid,
+                                  actorRole: 'staff',
+                                  clientAgreementAccepted: Boolean(member?.agreementAccepted),
+                                });
+                                await loadData();
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] font-semibold cursor-pointer"
+                            >
+                              Mark Paid
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setReceiptPayment(p)}
+                            className="px-3 py-1 rounded-lg bg-[#171921] text-[#F4F5F7] cursor-pointer"
+                          >
+                            Receipt
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -622,6 +904,25 @@ export function StaffDashboard({
         </PermissionGate>
       )}
 
+      {wizardOpen && (
+        <MemberActivationWizard
+          currentUserId={userProfile.uid}
+          currentUserRole="staff"
+          plans={plans}
+          trainers={trainers}
+          settings={settings}
+          existingClient={wizardClient}
+          existingPlanName={wizardClient?.currentPlanName}
+          existingStartDate={wizardClient?.membershipStartDate}
+          existingExpiryDate={wizardClient?.membershipExpiryDate}
+          existingPaymentCompleted={wizardClient?.paymentStatus === 'completed'}
+          startAtStep={wizardStep}
+          onClose={() => setWizardOpen(false)}
+          onCompleted={loadData}
+          onOpenIdCard={(card, client) => setViewingCard({ card, client })}
+        />
+      )}
+
       {clientModalOpen && (
         <ClientRegistrationModal
           currentUserId={userProfile.uid}
@@ -630,15 +931,6 @@ export function StaffDashboard({
           trainers={trainers}
           onClose={() => setClientModalOpen(false)}
           onSaved={loadData}
-        />
-      )}
-
-      {qrOpen && (
-        <QrScannerModal
-          verifiedByUid={userProfile.uid}
-          clients={clients}
-          onClose={() => setQrOpen(false)}
-          onRecorded={loadData}
         />
       )}
 
@@ -658,7 +950,30 @@ export function StaffDashboard({
         <ReceiptModal
           payment={receiptPayment}
           currencyCode={settings.currencyCode}
+          logoUrl={settings.logoUrl}
+          gymName={settings.gymName}
           onClose={() => setReceiptPayment(null)}
+        />
+      )}
+
+      {viewingCard && (
+        <PhysicalIdCardModal
+          card={viewingCard.card}
+          client={viewingCard.client}
+          gymName={settings.gymName}
+          logoUrl={settings.logoUrl}
+          actorUid={userProfile.uid}
+          actorRole="staff"
+          canManageCards={hasPerm('id_cards') || hasPerm('clients')}
+          onClose={() => setViewingCard(null)}
+          onUpdated={loadData}
+        />
+      )}
+
+      {viewingAcceptance && (
+        <AgreementViewerModal
+          record={viewingAcceptance}
+          onClose={() => setViewingAcceptance(null)}
         />
       )}
     </AppShell>

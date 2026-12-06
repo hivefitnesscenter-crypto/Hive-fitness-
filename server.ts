@@ -23,6 +23,7 @@ const adminApp = firebaseConfig.projectId
 const adminAuth = adminApp ? getAuth(adminApp) : null;
 
 const QR_HMAC_KEY = process.env.QR_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
+const OTP_SALT = crypto.randomBytes(16).toString('hex');
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'hivefitnesscenter@gmail.com';
 const FIRESTORE_DB_ID = firebaseConfig.firestoreDatabaseId || '(default)';
@@ -30,12 +31,14 @@ const FIRESTORE_BASE_URL = firebaseConfig.projectId
   ? `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${FIRESTORE_DB_ID}/documents`
   : '';
 
-type PortalRole = 'admin' | 'client' | 'staff';
+type PortalRole = 'admin' | 'staff' | 'trainer' | 'client';
+type CheckInMethod = 'qr' | 'mobile_otp' | 'id_card' | 'manual';
 
 const ROLE_LABELS: Record<PortalRole, string> = {
   admin: 'Admin',
-  client: 'Client',
-  staff: 'Staff',
+  staff: 'Reception Staff',
+  trainer: 'Trainer',
+  client: 'Member',
 };
 
 interface AuthenticatedRequest extends Request {
@@ -43,6 +46,55 @@ interface AuthenticatedRequest extends Request {
   idToken?: string;
   verifiedRole?: PortalRole;
   verifiedPermissions?: string[];
+}
+
+interface OtpChallenge {
+  clientId: string;
+  mobile: string;
+  otpHash: string;
+  expiresAt: number;
+  attemptsLeft: number;
+  verifiedAt?: number;
+}
+
+const otpChallenges = new Map<string, OtpChallenge>();
+
+function nowISTParts() {
+  const now = new Date();
+  const dateKey = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  const acceptanceDateIST = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(now);
+  const acceptanceTimeIST = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  }).format(now);
+  return {
+    dateKey,
+    acceptanceDateIST,
+    acceptanceTimeIST,
+    timeZone: 'Asia/Kolkata (IST)',
+    serverTimestampUtc: now.toISOString(),
+  };
+}
+
+function getClientIpAddress(req: Request): string {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0].trim().slice(0, 72);
+  }
+  return (req.socket?.remoteAddress || 'unknown').slice(0, 72);
 }
 
 function parseFirestoreValue(val: unknown): unknown {
@@ -127,10 +179,12 @@ function formatWrongRoleError(actualRole: string, selectedRole: PortalRole): str
     actualRole === 'admin'
       ? 'Admin'
       : actualRole === 'staff'
-        ? 'Staff'
-        : actualRole === 'client'
-          ? 'Client'
-          : actualRole.toUpperCase();
+        ? 'Reception Staff'
+        : actualRole === 'trainer'
+          ? 'Trainer'
+          : actualRole === 'client'
+            ? 'Member'
+            : actualRole.toUpperCase();
   const selectedLabel = ROLE_LABELS[selectedRole];
   return `${actualLabel} credentials cannot be used in the ${selectedLabel} login portal. Use ${actualLabel} Login instead.`;
 }
@@ -166,7 +220,7 @@ async function resolveAuthenticatedRoleFromDb(
   idToken: string,
 ): Promise<{
   exists: boolean;
-  role: PortalRole | 'trainer' | null;
+  role: PortalRole | null;
   status: 'active' | 'suspended';
   permissions: string[];
 }> {
@@ -193,7 +247,7 @@ async function resolveAuthenticatedRoleFromDb(
         permissions,
       };
     }
-    if (rawRole === 'staff' || rawRole === 'client' || rawRole === 'trainer') {
+    if (rawRole === 'staff' || rawRole === 'trainer' || rawRole === 'client') {
       return { exists: true, role: rawRole, status, permissions };
     }
     return { exists: true, role: null, status, permissions };
@@ -204,7 +258,16 @@ async function resolveAuthenticatedRoleFromDb(
       exists: false,
       role: 'admin',
       status: 'active',
-      permissions: ['clients', 'memberships', 'payments', 'attendance', 'follow_ups', 'notifications'],
+      permissions: [
+        'clients',
+        'memberships',
+        'payments',
+        'attendance',
+        'id_cards',
+        'follow_ups',
+        'notifications',
+        'manual_override',
+      ],
     };
   }
 
@@ -227,7 +290,7 @@ function requireRole(allowedRoles: PortalRole[], requiredStaffPerm?: string) {
         res.status(403).json({ error: 'Account is suspended.' });
         return;
       }
-      if (resolved.role !== 'admin' && resolved.role !== 'client' && resolved.role !== 'staff') {
+      if (!resolved.role) {
         res.status(403).json({ error: 'Your account role is not authorized for this action.' });
         return;
       }
@@ -252,14 +315,20 @@ function requireRole(allowedRoles: PortalRole[], requiredStaffPerm?: string) {
 function signQrPayload(payloadObj: { clientId: string; qrCodeToken: string; issuedAt: number }): string {
   const encoded = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', QR_HMAC_KEY).update(encoded).digest('base64url');
-  return `HIVE1.${encoded}.${sig}`;
+  return `HF1.${encoded}.${sig}`;
 }
 
-function verifyQrPayload(qrString: string): { valid: boolean; clientId?: string; qrCodeToken?: string; issuedAt?: number; format: 'signed' | 'token' | 'invalid' } {
+function verifyQrPayload(qrString: string): {
+  valid: boolean;
+  clientId?: string;
+  qrCodeToken?: string;
+  issuedAt?: number;
+  format: 'signed' | 'token' | 'invalid';
+} {
   if (typeof qrString !== 'string') return { valid: false, format: 'invalid' };
   const trimmed = qrString.trim();
 
-  if (trimmed.startsWith('HIVE1.')) {
+  if (trimmed.startsWith('HF1.') || trimmed.startsWith('HIVE1.')) {
     const parts = trimmed.split('.');
     if (parts.length !== 3) return { valid: false, format: 'invalid' };
     const [, encoded, sig] = parts;
@@ -286,8 +355,7 @@ function verifyQrPayload(qrString: string): { valid: boolean; clientId?: string;
     }
   }
 
-  // Fallback for static printed member token format: HIVE-TOKEN:<clientId>:<qrCodeToken>
-  if (trimmed.startsWith('HIVE-TOKEN:')) {
+  if (trimmed.startsWith('HF-TOKEN:') || trimmed.startsWith('HIVE-TOKEN:')) {
     const parts = trimmed.split(':');
     if (parts.length === 3 && /^[a-zA-Z0-9_-]{1,128}$/.test(parts[1]) && /^[a-zA-Z0-9_-]{8,256}$/.test(parts[2])) {
       return {
@@ -302,7 +370,7 @@ function verifyQrPayload(qrString: string): { valid: boolean; clientId?: string;
   return { valid: false, format: 'invalid' };
 }
 
-function computeHivePricing(originalAmount: number, applyHiveDiscount: boolean, discountRatePercent = 10) {
+function computeHivePricing(originalAmount: number, applyHiveDiscount: boolean, discountRatePercent = 0) {
   const safeOriginal = Math.max(0, Math.round(originalAmount * 100) / 100);
   const safePercent = applyHiveDiscount ? Math.min(50, Math.max(0, discountRatePercent)) : 0;
   const discountAmount = Math.round((safeOriginal * safePercent) / 100 * 100) / 100;
@@ -315,22 +383,38 @@ function computeHivePricing(originalAmount: number, applyHiveDiscount: boolean, 
   };
 }
 
+function hashOtp(clientId: string, otp: string): string {
+  return crypto.createHash('sha256').update(`${OTP_SALT}:${clientId}:${otp}`).digest('hex');
+}
+
+function maskMobile(mobile: string): string {
+  const clean = mobile.replace(/\s+/g, '');
+  if (clean.length <= 4) return '****';
+  return `${'*'.repeat(Math.max(4, clean.length - 4))}${clean.slice(-4)}`;
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'HIVE FITNESS API' });
+    res.json({ ok: true, service: 'HIGH FITNESS API' });
   });
 
   // Strict server-side role verification against selected login portal
   app.post('/api/auth/verify-role', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const { selectedRole } = req.body ?? {};
-      if (selectedRole !== 'admin' && selectedRole !== 'client' && selectedRole !== 'staff') {
-        res.status(400).json({ error: 'Invalid login portal. Select Admin, Client, or Staff.' });
+      const { selectedRole: rawSelectedRole } = (req.body ?? {}) as { selectedRole?: unknown };
+      if (
+        rawSelectedRole !== 'admin' &&
+        rawSelectedRole !== 'staff' &&
+        rawSelectedRole !== 'trainer' &&
+        rawSelectedRole !== 'client'
+      ) {
+        res.status(400).json({ error: 'Invalid login portal. Select Admin, Reception Staff, Trainer, or Member.' });
         return;
       }
+      const selectedRole: PortalRole = rawSelectedRole;
 
       const authUser = req.authUser!;
       const idToken = req.idToken!;
@@ -341,14 +425,14 @@ async function startServer() {
         if (resolved.status === 'suspended') {
           res.status(403).json({
             authorized: false,
-            error: 'This account is suspended. Contact the HIVE FITNESS Administrator.',
+            error: 'This account is suspended. Contact the HIGH FITNESS Administrator.',
           });
           return;
         }
-        if (!resolved.role || resolved.role === 'trainer') {
+        if (!resolved.role) {
           res.status(403).json({
             authorized: false,
-            error: 'This account does not have an active Admin, Client, or Staff role. Contact the Administrator.',
+            error: 'This account does not have an active role. Contact the Administrator.',
           });
           return;
         }
@@ -368,7 +452,6 @@ async function startServer() {
         return;
       }
 
-      // First-time sign-in (user profile not yet written)
       if (resolved.role === 'admin') {
         if (selectedRole !== 'admin') {
           res.status(403).json({
@@ -395,36 +478,46 @@ async function startServer() {
       }
 
       const invites = await queryRoleInvitesByEmail(email, idToken);
-      const pendingStaffInvite = invites.find((inv) => inv.status === 'pending' && inv.role === 'staff');
-      const activeOrClaimedStaffInvite = invites.find(
-        (inv) => (inv.status === 'pending' || inv.status === 'claimed') && inv.role === 'staff',
+      const pendingInvite = invites.find(
+        (inv) => inv.status === 'pending' && (inv.role === 'staff' || inv.role === 'trainer'),
+      );
+      const activeOrClaimedInvite = invites.find(
+        (inv) => (inv.status === 'pending' || inv.status === 'claimed') && (inv.role === 'staff' || inv.role === 'trainer'),
       );
 
-      if (selectedRole === 'staff') {
-        if (!pendingStaffInvite) {
+      if (selectedRole === 'staff' || selectedRole === 'trainer') {
+        if (!pendingInvite || pendingInvite.role !== selectedRole) {
+          if (activeOrClaimedInvite && activeOrClaimedInvite.role !== selectedRole) {
+            res.status(403).json({
+              authorized: false,
+              assignedRole: activeOrClaimedInvite.role,
+              error: formatWrongRoleError(String(activeOrClaimedInvite.role), selectedRole),
+            });
+            return;
+          }
           res.status(403).json({
             authorized: false,
-            error: `No active Staff invitation found for ${authUser.email}. Ask the Admin to invite you in Staff Management.`,
+            error: `No active ${ROLE_LABELS[selectedRole]} invitation found for ${authUser.email}. Ask the Admin to invite you in Staff & Trainer Management.`,
           });
           return;
         }
-        const perms = Array.isArray(pendingStaffInvite.permissions)
-          ? pendingStaffInvite.permissions.map((p) => String(p))
+        const perms = Array.isArray(pendingInvite.permissions)
+          ? pendingInvite.permissions.map((p) => String(p))
           : [];
         res.json({
           authorized: true,
-          role: 'staff',
+          role: selectedRole,
           permissions: perms,
         });
         return;
       }
 
       // selectedRole === 'client'
-      if (activeOrClaimedStaffInvite) {
+      if (activeOrClaimedInvite) {
         res.status(403).json({
           authorized: false,
-          assignedRole: 'staff',
-          error: formatWrongRoleError('staff', 'client'),
+          assignedRole: activeOrClaimedInvite.role,
+          error: formatWrongRoleError(String(activeOrClaimedInvite.role), 'client'),
         });
         return;
       }
@@ -440,7 +533,16 @@ async function startServer() {
     }
   });
 
-  // Sign client QR attendance card payload (Admin, Staff, or owning Client)
+  // Authoritative IST/UTC timestamp + lawful IP capture for immutable digital agreement acceptance
+  app.post('/api/agreements/capture-context', requireFirebaseAuth, requireRole(['admin', 'staff', 'client']), (req: AuthenticatedRequest, res: Response) => {
+    const times = nowISTParts();
+    res.json({
+      ...times,
+      ipAddress: getClientIpAddress(req),
+    });
+  });
+
+  // Sign member QR pass payload — strictly blocked unless agreementAccepted && qrActive && entryAccessActive!
   app.post('/api/qr/sign', requireFirebaseAuth, requireRole(['admin', 'staff', 'client']), async (req: AuthenticatedRequest, res: Response) => {
     const { clientId, qrCodeToken } = req.body ?? {};
     if (
@@ -449,16 +551,28 @@ async function startServer() {
       typeof qrCodeToken !== 'string' ||
       !/^[a-zA-Z0-9_-]{8,256}$/.test(qrCodeToken)
     ) {
-      res.status(400).json({ error: 'Invalid clientId or qrCodeToken.' });
+      res.status(400).json({ error: 'Invalid or unactivated member QR credentials.' });
       return;
     }
 
-    if (req.verifiedRole === 'client') {
-      const clientDoc = await getFirestoreDoc(`clients/${clientId}`, req.idToken!).catch(() => null);
-      if (!clientDoc || clientDoc.userId !== req.authUser!.uid) {
-        res.status(403).json({ error: 'Forbidden: clients may only generate their own QR pass.' });
-        return;
-      }
+    const clientDoc = await getFirestoreDoc(`clients/${clientId}`, req.idToken!).catch(() => null);
+    if (!clientDoc) {
+      res.status(404).json({ error: 'Member profile not found.' });
+      return;
+    }
+    if (req.verifiedRole === 'client' && clientDoc.userId !== req.authUser!.uid) {
+      res.status(403).json({ error: 'Forbidden: members may only generate their own QR pass.' });
+      return;
+    }
+    if (clientDoc.agreementAccepted !== true || clientDoc.qrActive !== true || clientDoc.entryAccessActive !== true) {
+      res.status(403).json({
+        error: 'QR Code cannot be activated before payment confirmation and Membership Agreement acceptance.',
+      });
+      return;
+    }
+    if (clientDoc.qrCodeToken !== qrCodeToken) {
+      res.status(403).json({ error: 'QR token mismatch or revoked.' });
+      return;
     }
 
     const signedPayload = signQrPayload({
@@ -468,11 +582,11 @@ async function startServer() {
     });
     res.json({
       signedPayload,
-      fallbackToken: `HIVE-TOKEN:${clientId}:${qrCodeToken}`,
+      fallbackToken: `HF-TOKEN:${clientId}:${qrCodeToken}`,
     });
   });
 
-  // Verify scanned QR attendance payload (Admin or Staff with attendance permission only)
+  // Verify scanned QR payload
   app.post('/api/qr/verify', requireFirebaseAuth, requireRole(['admin', 'staff'], 'attendance'), (req: AuthenticatedRequest, res: Response) => {
     const { qrPayload } = req.body ?? {};
     if (typeof qrPayload !== 'string' || qrPayload.length > 1024) {
@@ -495,14 +609,372 @@ async function startServer() {
     });
   });
 
-  // Authoritative server-side HIVE 10% discount calculation
+  // Send OTP to registered mobile number (only if mobileVerificationActive && agreementAccepted!)
+  app.post('/api/otp/send', requireFirebaseAuth, requireRole(['admin', 'staff'], 'attendance'), async (req: AuthenticatedRequest, res: Response) => {
+    const { clientId } = req.body ?? {};
+    if (typeof clientId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(clientId)) {
+      res.status(400).json({ error: 'Valid clientId required.' });
+      return;
+    }
+
+    const [clientDoc, settingsDoc] = await Promise.all([
+      getFirestoreDoc(`clients/${clientId}`, req.idToken!).catch(() => null),
+      getFirestoreDoc('app_settings/global', req.idToken!).catch(() => null),
+    ]);
+
+    if (!clientDoc) {
+      res.status(404).json({ error: 'Member record not found.' });
+      return;
+    }
+    if (clientDoc.agreementAccepted !== true || clientDoc.mobileVerificationActive !== true) {
+      res.status(403).json({
+        error: 'Agreement Not Accepted: Mobile number verification is not activated until Membership Agreement acceptance.',
+      });
+      return;
+    }
+    if (clientDoc.membershipStatus === 'suspended' || clientDoc.membershipStatus === 'cancelled') {
+      res.status(403).json({
+        error: `Membership Suspended: Cannot dispatch OTP while account status is ${String(clientDoc.membershipStatus).toUpperCase()}.`,
+      });
+      return;
+    }
+
+    const expiryMinutes = Math.min(30, Math.max(1, Number(settingsDoc?.otpExpiryMinutes) || 5));
+    const maxAttempts = Math.min(10, Math.max(1, Number(settingsDoc?.otpMaxAttempts) || 3));
+    const otp = String(crypto.randomInt(100000, 999999));
+    const expiresAt = Date.now() + expiryMinutes * 60_000;
+    const mobile = String(clientDoc.mobile || '');
+
+    otpChallenges.set(clientId, {
+      clientId,
+      mobile,
+      otpHash: hashOtp(clientId, otp),
+      expiresAt,
+      attemptsLeft: maxAttempts,
+    });
+
+    const smsWebhook = process.env.OTP_SMS_WEBHOOK_URL || '';
+    let dispatchedViaWebhook = false;
+    if (smsWebhook && /^https?:\/\//i.test(smsWebhook)) {
+      try {
+        const resp = await fetch(smsWebhook, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mobile,
+            otp,
+            memberName: clientDoc.fullName,
+            gymName: 'HIGH FITNESS',
+            expiresInMinutes: expiryMinutes,
+          }),
+        });
+        dispatchedViaWebhook = resp.ok;
+      } catch {
+        dispatchedViaWebhook = false;
+      }
+    }
+
+    res.json({
+      sent: true,
+      maskedMobile: maskMobile(mobile),
+      expiresAt,
+      expiryMinutes,
+      maxAttempts,
+      deliveryMode: dispatchedViaWebhook ? 'sms_gateway' : 'reception_dispatch',
+      // Only include previewOtp when no external SMS gateway secret is configured so reception/testing works smoothly
+      previewOtp: dispatchedViaWebhook ? undefined : otp,
+    });
+  });
+
+  // Verify OTP entered by member at reception
+  app.post('/api/otp/verify', requireFirebaseAuth, requireRole(['admin', 'staff'], 'attendance'), (req: AuthenticatedRequest, res: Response) => {
+    const { clientId, otp } = req.body ?? {};
+    if (typeof clientId !== 'string' || typeof otp !== 'string') {
+      res.status(400).json({ error: 'clientId and OTP are required.' });
+      return;
+    }
+    const challenge = otpChallenges.get(clientId);
+    if (!challenge) {
+      res.status(404).json({ verified: false, error: 'No active OTP challenge found. Send a new OTP first.' });
+      return;
+    }
+    if (Date.now() > challenge.expiresAt) {
+      otpChallenges.delete(clientId);
+      res.status(410).json({ verified: false, error: 'OTP expired. Please generate a new OTP.' });
+      return;
+    }
+    if (challenge.attemptsLeft <= 0) {
+      otpChallenges.delete(clientId);
+      res.status(429).json({ verified: false, error: 'Maximum OTP attempts exceeded. Request a fresh OTP.' });
+      return;
+    }
+
+    const incomingHash = Buffer.from(hashOtp(clientId, otp.trim()), 'hex');
+    const expectedHash = Buffer.from(challenge.otpHash, 'hex');
+    const matches = incomingHash.length === expectedHash.length && crypto.timingSafeEqual(incomingHash, expectedHash);
+
+    if (!matches) {
+      challenge.attemptsLeft -= 1;
+      if (challenge.attemptsLeft <= 0) {
+        otpChallenges.delete(clientId);
+        res.status(429).json({
+          verified: false,
+          attemptsLeft: 0,
+          error: 'Verification Failed: Maximum OTP attempts reached. Send a new OTP.',
+        });
+        return;
+      }
+      res.status(401).json({
+        verified: false,
+        attemptsLeft: challenge.attemptsLeft,
+        error: `Invalid OTP. ${challenge.attemptsLeft} attempt(s) remaining.`,
+      });
+      return;
+    }
+
+    challenge.verifiedAt = Date.now();
+    res.json({
+      verified: true,
+      clientId,
+      verifiedAt: challenge.verifiedAt,
+    });
+  });
+
+  // Authoritative 7-Gate Gym Entry Validation on Server
+  app.post('/api/checkin/validate', requireFirebaseAuth, requireRole(['admin', 'staff']), async (req: AuthenticatedRequest, res: Response) => {
+    const { clientId, method, qrPayload, cardId, reason } = (req.body ?? {}) as {
+      clientId?: string;
+      method?: CheckInMethod;
+      qrPayload?: string;
+      cardId?: string;
+      reason?: string;
+    };
+
+    const times = nowISTParts();
+
+    if (!clientId || typeof clientId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(clientId)) {
+      res.status(400).json({
+        allowed: false,
+        outcome: 'Verification Failed',
+        message: 'Invalid member ID.',
+        ...times,
+      });
+      return;
+    }
+
+    if (method !== 'qr' && method !== 'mobile_otp' && method !== 'id_card' && method !== 'manual') {
+      res.status(400).json({
+        allowed: false,
+        outcome: 'Verification Failed',
+        message: 'Unsupported check-in method.',
+        ...times,
+      });
+      return;
+    }
+
+    const [clientDoc, settingsDoc] = await Promise.all([
+      getFirestoreDoc(`clients/${clientId}`, req.idToken!).catch(() => null),
+      getFirestoreDoc('app_settings/global', req.idToken!).catch(() => null),
+    ]);
+
+    if (!clientDoc) {
+      res.status(404).json({
+        allowed: false,
+        outcome: 'Verification Failed',
+        message: 'Member profile does not exist.',
+        ...times,
+      });
+      return;
+    }
+
+    const requiredAgreementVersion = String(settingsDoc?.activeAgreementVersion || 'HF-MA-V1.0');
+    const membershipStatus = String(clientDoc.membershipStatus || 'pending');
+    const paymentStatus = String(clientDoc.paymentStatus || (membershipStatus === 'active' ? 'completed' : 'pending'));
+    const expiryDate = String(clientDoc.membershipExpiryDate || '');
+
+    // Gate 1 & 6: Not suspended / cancelled / frozen
+    if (membershipStatus === 'suspended' || membershipStatus === 'cancelled' || membershipStatus === 'frozen') {
+      res.json({
+        allowed: false,
+        outcome: 'Membership Suspended',
+        message: `Entry blocked: member account is ${membershipStatus.toUpperCase()}.`,
+        ...times,
+      });
+      return;
+    }
+
+    // Gate 4 & 5: Agreement acceptance & required version check
+    if (clientDoc.agreementAccepted !== true || clientDoc.entryAccessActive !== true) {
+      res.json({
+        allowed: false,
+        outcome: 'Agreement Not Accepted',
+        message: 'Entry blocked: Membership Agreement has not been accepted.',
+        ...times,
+      });
+      return;
+    }
+    if (clientDoc.acceptedAgreementVersion && clientDoc.acceptedAgreementVersion !== requiredAgreementVersion) {
+      res.json({
+        allowed: false,
+        outcome: 'Agreement Not Accepted',
+        message: `Entry blocked: updated Membership Agreement (${requiredAgreementVersion}) must be accepted.`,
+        ...times,
+      });
+      return;
+    }
+
+    // Gate 3: Payment condition satisfied
+    if (paymentStatus !== 'completed') {
+      res.json({
+        allowed: false,
+        outcome: 'Payment Pending',
+        message: `Entry blocked: payment status is ${paymentStatus.toUpperCase()}.`,
+        ...times,
+      });
+      return;
+    }
+
+    // Gate 2: Membership validity has not expired
+    if (membershipStatus === 'expired' || (expiryDate && expiryDate < times.dateKey)) {
+      res.json({
+        allowed: false,
+        outcome: 'Membership Expired',
+        message: `Entry blocked: membership expired on ${expiryDate || 'record'}.`,
+        ...times,
+      });
+      return;
+    }
+    if (membershipStatus !== 'active') {
+      res.json({
+        allowed: false,
+        outcome: 'Verification Failed',
+        message: `Entry blocked: membership status is ${membershipStatus.toUpperCase()}.`,
+        ...times,
+      });
+      return;
+    }
+
+    // Gate 7: Method-specific cryptographic / permission check
+    if (method === 'qr') {
+      if (clientDoc.qrActive !== true) {
+        res.json({
+          allowed: false,
+          outcome: 'Verification Failed',
+          message: 'QR verification failed: member QR access is deactivated or revoked.',
+          ...times,
+        });
+        return;
+      }
+      const qrCheck = verifyQrPayload(String(qrPayload || ''));
+      if (!qrCheck.valid || qrCheck.clientId !== clientId || qrCheck.qrCodeToken !== clientDoc.qrCodeToken) {
+        res.json({
+          allowed: false,
+          outcome: 'Verification Failed',
+          message: 'QR verification failed: invalid signature or revoked QR token.',
+          ...times,
+        });
+        return;
+      }
+    } else if (method === 'mobile_otp') {
+      if (clientDoc.mobileVerificationActive !== true) {
+        res.json({
+          allowed: false,
+          outcome: 'Verification Failed',
+          message: 'Mobile OTP verification is not active for this member.',
+          ...times,
+        });
+        return;
+      }
+      const challenge = otpChallenges.get(clientId);
+      if (!challenge || !challenge.verifiedAt || Date.now() - challenge.verifiedAt > 120_000) {
+        res.json({
+          allowed: false,
+          outcome: 'Verification Failed',
+          message: 'OTP verification required before entry. Mobile number lookup alone is never allowed.',
+          ...times,
+        });
+        return;
+      }
+      otpChallenges.delete(clientId);
+    } else if (method === 'id_card') {
+      if (!cardId || !/^[a-zA-Z0-9_-]{1,128}$/.test(cardId)) {
+        res.json({
+          allowed: false,
+          outcome: 'Verification Failed',
+          message: 'Valid Physical ID Card identifier required.',
+          ...times,
+        });
+        return;
+      }
+      const cardDoc = await getFirestoreDoc(`physical_id_cards/${cardId}`, req.idToken!).catch(() => null);
+      if (!cardDoc || cardDoc.clientId !== clientId) {
+        res.json({
+          allowed: false,
+          outcome: 'Verification Failed',
+          message: 'Physical ID Card does not match this member record.',
+          ...times,
+        });
+        return;
+      }
+      if (cardDoc.status !== 'active') {
+        res.json({
+          allowed: false,
+          outcome: 'Verification Failed',
+          message: `Physical ID Card blocked: card status is ${String(cardDoc.status).toUpperCase()}.`,
+          ...times,
+        });
+        return;
+      }
+      if (cardDoc.qrCodeToken !== clientDoc.qrCodeToken) {
+        res.json({
+          allowed: false,
+          outcome: 'Verification Failed',
+          message: 'Physical ID Card token is outdated or deactivated.',
+          ...times,
+        });
+        return;
+      }
+    } else if (method === 'manual') {
+      const canManual =
+        req.verifiedRole === 'admin' ||
+        (req.verifiedRole === 'staff' &&
+          (req.verifiedPermissions?.includes('manual_override') || req.verifiedPermissions?.includes('attendance')));
+      if (!canManual) {
+        res.status(403).json({
+          allowed: false,
+          outcome: 'Verification Failed',
+          message: 'Staff member lacks manual reception verification permission.',
+          ...times,
+        });
+        return;
+      }
+      if (!reason || typeof reason !== 'string' || reason.trim().length < 3) {
+        res.json({
+          allowed: false,
+          outcome: 'Verification Failed',
+          message: 'Manual check-in requires a documented reception verification reason.',
+          ...times,
+        });
+        return;
+      }
+    }
+
+    res.json({
+      allowed: true,
+      outcome: 'Entry Allowed',
+      message: `Entry Allowed for ${String(clientDoc.fullName)} via ${method.replace('_', ' ').toUpperCase()}.`,
+      ...times,
+    });
+  });
+
+  // Authoritative server-side pricing calculation
   app.post('/api/payments/calculate', requireFirebaseAuth, requireRole(['admin', 'staff', 'client']), (req: AuthenticatedRequest, res: Response) => {
     const { originalAmount, applyHiveDiscount, discountPercent } = req.body ?? {};
     if (typeof originalAmount !== 'number' || !Number.isFinite(originalAmount) || originalAmount < 0 || originalAmount > 1000000) {
       res.status(400).json({ error: 'Invalid originalAmount.' });
       return;
     }
-    const rate = typeof discountPercent === 'number' && Number.isFinite(discountPercent) ? discountPercent : 10;
+    const rate = typeof discountPercent === 'number' && Number.isFinite(discountPercent) ? discountPercent : 0;
     const pricing = computeHivePricing(originalAmount, Boolean(applyHiveDiscount), rate);
     res.json(pricing);
   });
@@ -518,13 +990,13 @@ async function startServer() {
     });
   });
 
-  // Create Razorpay order on server with 10% HIVE discount validated
+  // Create Razorpay order on server
   app.post('/api/payments/create-order', requireFirebaseAuth, requireRole(['admin', 'staff', 'client'], 'payments'), async (req: AuthenticatedRequest, res: Response) => {
     const keyId = process.env.RAZORPAY_KEY_ID || '';
     const keySecret = process.env.RAZORPAY_KEY_SECRET || '';
     if (!keyId || !keySecret) {
       res.status(503).json({
-        error: 'Razorpay gateway is not configured. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings -> Secrets to process live online payments, or record Cash / UPI at the front desk.',
+        error: 'Razorpay gateway is not configured. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings -> Secrets to process live online payments, or record Cash / UPI at reception.',
       });
       return;
     }
@@ -540,7 +1012,7 @@ async function startServer() {
       if (/^[a-zA-Z0-9_-]{1,128}$/.test(clientId)) {
         const clientDoc = await getFirestoreDoc(`clients/${clientId}`, req.idToken!).catch(() => null);
         if (!clientDoc || clientDoc.userId !== req.authUser!.uid) {
-          res.status(403).json({ error: 'Forbidden: clients may only initiate payments for their own profile.' });
+          res.status(403).json({ error: 'Forbidden: members may only initiate payments for their own profile.' });
           return;
         }
       }
@@ -549,7 +1021,7 @@ async function startServer() {
     const pricing = computeHivePricing(
       originalAmount,
       Boolean(applyHiveDiscount),
-      typeof discountPercent === 'number' ? discountPercent : 10,
+      typeof discountPercent === 'number' ? discountPercent : 0,
     );
 
     const amountInPaise = Math.round(pricing.finalAmount * 100);
@@ -569,7 +1041,7 @@ async function startServer() {
         body: JSON.stringify({
           amount: amountInPaise,
           currency: typeof currency === 'string' && currency.length === 3 ? currency.toUpperCase() : 'INR',
-          receipt: typeof receipt === 'string' ? receipt.slice(0, 40) : `HIVE-${Date.now()}`,
+          receipt: typeof receipt === 'string' ? receipt.slice(0, 40) : `HF-${Date.now()}`,
           notes: typeof notes === 'object' && notes !== null ? {
             clientId: String(notes.clientId || '').slice(0, 64),
             planId: String(notes.planId || '').slice(0, 64),
@@ -651,11 +1123,11 @@ async function startServer() {
 
   const PORT = 3000;
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`HIVE FITNESS server running on port ${PORT}`);
+    console.log(`HIGH FITNESS server running on port ${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start HIVE FITNESS server:', err);
+  console.error('Failed to start HIGH FITNESS server:', err);
   process.exit(1);
 });

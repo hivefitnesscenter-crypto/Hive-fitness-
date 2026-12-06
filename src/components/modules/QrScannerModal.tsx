@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
 import { Camera, CheckCircle2, QrCode, X } from 'lucide-react';
 import { apiVerifyQr } from '../../lib/api';
-import { processClientQrScan } from '../../lib/hiveService';
-import { type ClientProfile } from '../../types/hive';
+import { executeValidatedCheckIn } from '../../lib/hiveService';
+import { type ClientProfile, type UserRole } from '../../types/hive';
 
 interface QrScannerModalProps {
   verifiedByUid: string;
+  verifiedByName?: string;
+  verifiedByRole?: UserRole;
   clients: ClientProfile[];
   onClose: () => void;
   onRecorded: () => Promise<void>;
@@ -14,6 +16,8 @@ interface QrScannerModalProps {
 
 export function QrScannerModal({
   verifiedByUid,
+  verifiedByName = 'Reception',
+  verifiedByRole = 'staff',
   clients,
   onClose,
   onRecorded,
@@ -43,16 +47,23 @@ export function QrScannerModal({
     setResultMsg(null);
     try {
       const verified = await apiVerifyQr(qrPayload);
-      const outcome = await processClientQrScan({
-        clientId: verified.clientId,
-        qrCodeToken: verified.qrCodeToken,
-        verifiedBy: verifiedByUid,
+      const client = clients.find((c) => c.clientId === verified.clientId);
+      if (!client) {
+        throw new Error('Member profile not found for scanned QR code.');
+      }
+      const outcome = await executeValidatedCheckIn({
+        client,
+        method: 'qr',
+        staffUid: verifiedByUid,
+        staffName: verifiedByName,
+        staffRole: verifiedByRole,
+        qrPayload,
       });
-      setResultMsg(
-        outcome.action === 'checked_in'
-          ? `${outcome.clientName} checked in at ${outcome.record.checkInTime}.`
-          : `${outcome.clientName} checked out at ${outcome.record.checkOutTime}.`,
-      );
+      if (!outcome.allowed) {
+        setError(`${outcome.outcome}: ${outcome.message}`);
+        return;
+      }
+      setResultMsg(outcome.message);
       await onRecorded();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'QR validation failed.');
@@ -82,7 +93,7 @@ export function QrScannerModal({
         setCameraActive(false);
         setError(
           err instanceof Error
-            ? `Camera unavailable: ${err.message}. You can still paste the QR token or verify a member card below.`
+            ? `Camera unavailable: ${err.message}. You can still paste the QR payload or select a member below.`
             : 'Camera unavailable on this device.',
         );
       }
@@ -108,7 +119,7 @@ export function QrScannerModal({
           <div className="flex items-center gap-2.5">
             <QrCode className="w-5 h-5 text-[#D4AF37]" />
             <h3 className="font-display text-lg font-semibold text-[#F4F5F7]">
-              QR Attendance Scanner
+              HIGH FITNESS QR Scanner
             </h3>
           </div>
           <button
@@ -137,7 +148,6 @@ export function QrScannerModal({
             </div>
           )}
 
-          {/* Camera Region */}
           <div className="space-y-3">
             {!cameraActive ? (
               <button
@@ -165,7 +175,6 @@ export function QrScannerModal({
             )}
           </div>
 
-          {/* Direct QR Payload / Token Input */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -173,15 +182,13 @@ export function QrScannerModal({
             }}
             className="space-y-2 pt-3 border-t border-[#1E2028]"
           >
-            <label className="block text-xs text-[#C0C5CE]">
-              Scan / Paste Signed QR Payload
-            </label>
+            <label className="block text-xs text-[#C0C5CE]">Scan / Paste Signed QR Payload</label>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={manualCode}
                 onChange={(e) => setManualCode(e.target.value)}
-                placeholder="HIVE1.... or HIVE-TOKEN:..."
+                placeholder="HF1.... or HF-TOKEN:..."
                 className="flex-1 min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-xs font-mono text-[#F4F5F7]"
               />
               <button
@@ -194,12 +201,9 @@ export function QrScannerModal({
             </div>
           </form>
 
-          {/* Desk Check-In by Verified Member Token */}
           {clients.length > 0 && (
             <div className="space-y-2 pt-3 border-t border-[#1E2028]">
-              <label className="block text-xs text-[#C0C5CE]">
-                Front-Desk Member Token Verification
-              </label>
+              <label className="block text-xs text-[#C0C5CE]">Quick Member Pass Verification</label>
               <div className="flex gap-2">
                 <select
                   value={selectedClientId}
@@ -209,7 +213,7 @@ export function QrScannerModal({
                   <option value="">Select member...</option>
                   {clients.map((c) => (
                     <option key={c.clientId} value={c.clientId}>
-                      {c.fullName} ({c.membershipStatus})
+                      {c.fullName} · {c.memberCode || c.membershipStatus}
                     </option>
                   ))}
                 </select>
@@ -219,12 +223,12 @@ export function QrScannerModal({
                   onClick={() => {
                     const client = clients.find((c) => c.clientId === selectedClientId);
                     if (client) {
-                      handleValidateAndCheckIn(`HIVE-TOKEN:${client.clientId}:${client.qrCodeToken}`);
+                      handleValidateAndCheckIn(`HF-TOKEN:${client.clientId}:${client.qrCodeToken}`);
                     }
                   }}
                   className="min-h-[44px] px-4 py-2 rounded-xl bg-[#1D1F27] border border-[#272932] text-xs font-semibold text-[#F4F5F7] hover:border-[#D4AF37] disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
-                  Check In / Out
+                  Validate &amp; Log
                 </button>
               </div>
             </div>

@@ -9,6 +9,7 @@ import {
 import {
   ArrowLeft,
   ArrowRight,
+  Dumbbell,
   Lock,
   Mail,
   ShieldAlert,
@@ -19,7 +20,7 @@ import {
 } from 'lucide-react';
 import { auth, BOOTSTRAPPED_ADMIN_EMAIL, googleProvider } from '../lib/firebase';
 import { type UserRole } from '../types/hive';
-import { HERO_GYM_URL, HIVE_LOGO_URL } from './SplashScreen';
+import { HERO_GYM_URL, HIVE_LOGO_URL, resolveBrandLogoUrl } from './SplashScreen';
 
 interface AuthPortalProps {
   selectedRole: UserRole | null;
@@ -28,6 +29,8 @@ interface AuthPortalProps {
   onClearError: () => void;
   onBeginLogin: (role: UserRole) => void;
   onAuthenticated: (role: UserRole) => Promise<void>;
+  logoUrl?: string;
+  gymName?: string;
 }
 
 const ROLE_CONFIG: {
@@ -42,25 +45,33 @@ const ROLE_CONFIG: {
     id: 'admin',
     title: 'Admin Login',
     headline: 'Executive Control Portal',
-    summary: 'Business analytics, revenue ledger, staff permissions, plans, and club settings.',
-    restrictionNotice: `Restricted to authorized Administrators (${BOOTSTRAPPED_ADMIN_EMAIL}). Client and Staff credentials are rejected here.`,
+    summary: 'Revenue ledger, 3-plan pricing, digital agreement versions, ID cards, audit logs & team permissions.',
+    restrictionNotice: `Restricted to authorized Administrators (${BOOTSTRAPPED_ADMIN_EMAIL}). Other role credentials are rejected here.`,
     icon: ShieldCheck,
   },
   {
-    id: 'client',
-    title: 'Client Login',
-    headline: 'Member Portal',
-    summary: 'Personal QR attendance pass, memberships, workout plans, videos, and body progress.',
-    restrictionNotice: 'Restricted to registered Client accounts and new member sign-ups. Admin and Staff credentials cannot log in here.',
-    icon: UserCheck,
+    id: 'staff',
+    title: 'Reception Staff Login',
+    headline: 'Reception Desk Portal',
+    summary: 'Member registration, payment confirmation, QR / Mobile OTP / ID Card check-in, and physical ID cards.',
+    restrictionNotice: 'Restricted to Reception Staff accounts invited by Admin.',
+    icon: Users,
   },
   {
-    id: 'staff',
-    title: 'Staff Login',
-    headline: 'Front Desk Portal',
-    summary: 'Client registration, QR attendance scanning, cash/UPI billing, receipts, and follow-ups.',
-    restrictionNotice: 'Restricted to Staff accounts invited by the Admin. Admin and Client credentials cannot log in here.',
-    icon: Users,
+    id: 'trainer',
+    title: 'Trainer Login',
+    headline: 'Coaching & Progress Portal',
+    summary: 'Assigned members, health declarations, workout plans, workout videos, and client progress tracking.',
+    restrictionNotice: 'Restricted to invited Trainers. No access to financial or administrative billing records.',
+    icon: Dumbbell,
+  },
+  {
+    id: 'client',
+    title: 'Member Login',
+    headline: 'Member Portal',
+    summary: 'Digital Membership Agreement acceptance, QR Entry Pass, Physical ID Card, workouts, and billing receipts.',
+    restrictionNotice: 'Restricted to registered HIGH FITNESS members and new member sign-ups.',
+    icon: UserCheck,
   },
 ];
 
@@ -71,6 +82,8 @@ export function AuthPortal({
   onClearError,
   onBeginLogin,
   onAuthenticated,
+  logoUrl,
+  gymName,
 }: AuthPortalProps) {
   const [authMode, setAuthMode] = useState<'google' | 'email_signin' | 'email_register'>('google');
   const [email, setEmail] = useState('');
@@ -82,6 +95,8 @@ export function AuthPortal({
 
   const activeConfig = ROLE_CONFIG.find((r) => r.id === selectedRole) || null;
   const displayError = localError || authError;
+  const activeLogo = resolveBrandLogoUrl(logoUrl);
+  const displayName = gymName?.trim() || 'HIGH FITNESS';
 
   function handleChooseRole(role: UserRole) {
     setLocalError(null);
@@ -128,7 +143,7 @@ export function AuthPortal({
     try {
       if (authMode === 'email_register') {
         if (selectedRole !== 'client') {
-          setLocalError('Self-registration is available only on Client Login. Staff accounts are invited by Admin.');
+          setLocalError('Self-registration is available only on Member Login. Staff and Trainer accounts require an Admin invite.');
           setBusy(false);
           return;
         }
@@ -138,7 +153,7 @@ export function AuthPortal({
           await updateProfile(cred.user, { displayName: fullName.trim() });
         }
         await sendEmailVerification(cred.user);
-        setInfoMsg('Verification email sent. Please verify your email address, then sign in through Client Login.');
+        setInfoMsg('Verification email sent. Verify your email address, then sign in through Member Login.');
         setAuthMode('email_signin');
       } else {
         onBeginLogin(selectedRole);
@@ -171,7 +186,7 @@ export function AuthPortal({
       <div className="hidden lg:flex lg:col-span-6 relative overflow-hidden border-r border-[#1F2129] flex-col justify-between p-10">
         <img
           src={HERO_GYM_URL}
-          alt="HIVE FITNESS training club interior"
+          alt="HIGH FITNESS training club interior"
           referrerPolicy="no-referrer"
           className="absolute inset-0 w-full h-full object-cover opacity-55"
         />
@@ -182,32 +197,43 @@ export function AuthPortal({
 
         <div className="relative z-10 flex items-center gap-3.5">
           <img
-            src={HIVE_LOGO_URL}
-            alt="HIVE FITNESS logo"
+            src={activeLogo}
+            alt={`${displayName} logo`}
             referrerPolicy="no-referrer"
-            className="w-11 h-11 rounded-xl object-cover border border-[#D4AF37]/40"
+            onError={(e) => {
+              if (e.currentTarget.src !== window.location.origin + HIVE_LOGO_URL) {
+                e.currentTarget.src = HIVE_LOGO_URL;
+              }
+            }}
+            className="w-16 h-11 rounded-xl object-contain bg-[#070709] border border-[#D4AF37]/40 p-0.5 shrink-0"
           />
           <span className="font-display text-xl font-bold tracking-tight">
-            HIVE <span className="text-[#D4AF37]">FITNESS</span>
+            {displayName === 'HIGH FITNESS' ? (
+              <>
+                HIGH <span className="text-[#D4AF37]">FITNESS</span>
+              </>
+            ) : (
+              displayName
+            )}
           </span>
         </div>
 
         <div className="relative z-10 max-w-lg space-y-4">
           <p className="text-xs font-medium tracking-widest text-[#D4AF37] uppercase">
-            Unified Club Operating System
+            Complete Gym Management System
           </p>
           <h2 className="font-display text-4xl font-bold leading-tight text-[#F4F5F7]">
-            Built for athletic clubs, staff, and members.
+            Verified members, digital agreements, and real-time entry control.
           </h2>
           <p className="text-sm text-[#C0C5CE] leading-relaxed">
-            Strict role-isolated portals for Admin, Client, and Staff with server-verified authentication, encrypted QR check-ins, and Razorpay billing with 10% HIVE app member savings.
+            Built for HIGH FITNESS with Monthly, Quarterly, and Half-Yearly plans, immutable IST/UTC digital agreement acceptance, Physical ID Cards, and 4-method check-in validation.
           </p>
           <div className="pt-2 flex items-center gap-4 text-xs text-[#C0C5CE]">
-            <span>3 Isolated Portals</span>
+            <span>4 Role Portals</span>
             <span aria-hidden="true">·</span>
-            <span>Server RBAC Verification</span>
+            <span>QR &amp; Mobile OTP Entry</span>
             <span aria-hidden="true">·</span>
-            <span>HMAC QR Attendance</span>
+            <span>Immutable Legal Records</span>
           </div>
         </div>
       </div>
@@ -218,25 +244,35 @@ export function AuthPortal({
           {/* Mobile Header Brand */}
           <div className="flex lg:hidden items-center gap-3">
             <img
-              src={HIVE_LOGO_URL}
-              alt="HIVE FITNESS logo"
+              src={activeLogo}
+              alt={`${displayName} logo`}
               referrerPolicy="no-referrer"
-              className="w-10 h-10 rounded-xl object-cover border border-[#D4AF37]/40"
+              onError={(e) => {
+                if (e.currentTarget.src !== window.location.origin + HIVE_LOGO_URL) {
+                  e.currentTarget.src = HIVE_LOGO_URL;
+                }
+              }}
+              className="w-14 h-10 rounded-xl object-contain bg-[#070709] border border-[#D4AF37]/40 p-0.5 shrink-0"
             />
             <span className="font-display text-xl font-bold tracking-tight">
-              HIVE <span className="text-[#D4AF37]">FITNESS</span>
+              {displayName === 'HIGH FITNESS' ? (
+                <>
+                  HIGH <span className="text-[#D4AF37]">FITNESS</span>
+                </>
+              ) : (
+                displayName
+              )}
             </span>
           </div>
 
           {!activeConfig ? (
-            /* STEP 1: THREE LOGIN OPTIONS ONLY */
             <div className="space-y-6">
               <div className="space-y-1.5">
                 <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#F4F5F7]">
                   Select Login Portal
                 </h1>
                 <p className="text-sm text-[#C0C5CE] leading-relaxed">
-                  Choose your HIVE FITNESS role to open its dedicated login screen. Credentials only work in their assigned portal.
+                  Choose your HIGH FITNESS role. Each portal verifies your assigned database role on the server.
                 </p>
               </div>
 
@@ -258,7 +294,7 @@ export function AuthPortal({
                       key={role.id}
                       type="button"
                       onClick={() => handleChooseRole(role.id)}
-                      className="w-full min-h-[76px] p-4 rounded-2xl bg-[#0F1014] border border-[#22242D] hover:border-[#D4AF37]/60 hover:bg-[#14161D] transition-all text-left flex items-center justify-between gap-4 cursor-pointer group"
+                      className="w-full min-h-[72px] p-4 rounded-2xl bg-[#0F1014] border border-[#22242D] hover:border-[#D4AF37]/60 hover:bg-[#14161D] transition-all text-left flex items-center justify-between gap-4 cursor-pointer group"
                     >
                       <div className="flex items-start gap-3.5 min-w-0">
                         <div className="w-11 h-11 rounded-xl bg-[#171921] border border-[#D4AF37]/30 flex items-center justify-center shrink-0 text-[#D4AF37]">
@@ -280,7 +316,6 @@ export function AuthPortal({
               </div>
             </div>
           ) : (
-            /* STEP 2: DEDICATED PORTAL LOGIN PAGE */
             <div className="space-y-5">
               <button
                 type="button"
@@ -363,7 +398,7 @@ export function AuthPortal({
                           : 'bg-[#0F1014] border-[#22242D] text-[#A0A7B4] hover:text-[#F4F5F7]'
                       }`}
                     >
-                      New Client Sign Up
+                      New Member Sign Up
                     </button>
                   )}
                 </div>
@@ -429,7 +464,7 @@ export function AuthPortal({
                       {busy
                         ? 'Verifying...'
                         : authMode === 'email_register'
-                          ? 'Create Client Account'
+                          ? 'Create Member Account'
                           : `Sign In (${activeConfig.title})`}
                     </button>
                   </form>

@@ -1,20 +1,24 @@
-export type UserRole = 'admin' | 'client' | 'staff';
+export type UserRole = 'admin' | 'staff' | 'trainer' | 'client';
 
 export type StaffPermission =
   | 'clients'
   | 'memberships'
   | 'payments'
   | 'attendance'
+  | 'id_cards'
   | 'follow_ups'
-  | 'notifications';
+  | 'notifications'
+  | 'manual_override';
 
 export const ALL_STAFF_PERMISSIONS: { id: StaffPermission; label: string }[] = [
-  { id: 'clients', label: 'Client Registration & Profiles' },
-  { id: 'memberships', label: 'Membership Plans & Subscriptions' },
-  { id: 'payments', label: 'Payments & Receipts' },
-  { id: 'attendance', label: 'QR Attendance Scanning' },
+  { id: 'clients', label: 'Register & Search Members' },
+  { id: 'memberships', label: 'Activate & Renew Memberships' },
+  { id: 'payments', label: 'Record Payments & Receipts' },
+  { id: 'attendance', label: 'QR / Mobile OTP / ID Card Check-In' },
+  { id: 'id_cards', label: 'Issue & Reissue Physical ID Cards' },
+  { id: 'manual_override', label: 'Manual Reception Verification' },
   { id: 'follow_ups', label: 'Customer Follow-Ups' },
-  { id: 'notifications', label: 'Send Notifications' },
+  { id: 'notifications', label: 'Send Member Reminders' },
 ];
 
 export const SCHEMA_LIMITS = {
@@ -26,7 +30,20 @@ export const SCHEMA_LIMITS = {
   MEDICAL_HISTORY_MAX: 1000,
   EXERCISES_MAX: 3000,
   URL_MAX: 600,
+  AGREEMENT_TEXT_MAX: 12000,
 } as const;
+
+export type PlanDurationType = 'monthly' | 'three_month' | 'six_month';
+
+export type CheckInMethod = 'qr' | 'mobile_otp' | 'id_card' | 'manual';
+
+export type EntryValidationOutcome =
+  | 'Entry Allowed'
+  | 'Membership Expired'
+  | 'Payment Pending'
+  | 'Agreement Not Accepted'
+  | 'Membership Suspended'
+  | 'Verification Failed';
 
 export interface UserProfile {
   uid: string;
@@ -44,7 +61,7 @@ export interface RoleInvite {
   inviteId: string;
   email: string;
   fullName: string;
-  role: 'staff';
+  role: 'staff' | 'trainer';
   permissions: StaffPermission[];
   status: 'pending' | 'claimed' | 'revoked';
   createdBy: string;
@@ -54,10 +71,11 @@ export interface RoleInvite {
 
 export interface ClientProfile {
   clientId: string;
+  memberCode: string;
   userId: string;
   fullName: string;
   dateOfBirth: string;
-  gender: 'male' | 'female' | 'other';
+  gender: 'male' | 'female' | 'other' | 'prefer_not_to_say';
   mobile: string;
   email: string;
   address: string;
@@ -67,14 +85,27 @@ export interface ClientProfile {
   guardianName?: string;
   guardianPhone?: string;
   guardianRelation?: string;
+  photoUrl?: string;
   heightCm: number;
   weightKg: number;
   fitnessGoal: string;
+  healthDeclarationSummary?: string;
   assignedTrainerId?: string;
   assignedTrainerEmail?: string;
   assignedTrainerName?: string;
   qrCodeToken: string;
-  membershipStatus: 'active' | 'expired' | 'pending' | 'frozen' | 'cancelled';
+  qrActive: boolean;
+  mobileVerificationActive: boolean;
+  agreementAccepted: boolean;
+  acceptedAgreementId?: string;
+  acceptedAgreementVersion?: string;
+  agreementAcceptedAt?: string;
+  entryAccessActive: boolean;
+  currentPlanName?: string;
+  membershipStartDate?: string;
+  membershipExpiryDate?: string;
+  paymentStatus?: 'completed' | 'pending' | 'refunded' | 'unpaid';
+  membershipStatus: 'active' | 'expired' | 'pending' | 'frozen' | 'cancelled' | 'suspended';
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -127,7 +158,7 @@ export interface TrainerProfile {
 export interface MembershipPlan {
   planId: string;
   name: string;
-  durationType: 'monthly' | 'three_month' | 'six_month' | 'annual' | 'custom';
+  durationType: PlanDurationType;
   durationDays: number;
   price: number;
   description: string;
@@ -140,13 +171,14 @@ export interface MembershipPlan {
 export interface ClientMembership {
   membershipId: string;
   clientId: string;
+  memberCode?: string;
   userId: string;
   clientName: string;
   planId: string;
   planName: string;
   startDate: string;
   endDate: string;
-  status: 'active' | 'expired' | 'pending' | 'frozen' | 'cancelled';
+  status: 'active' | 'expired' | 'pending' | 'frozen' | 'cancelled' | 'suspended';
   originalPrice: number;
   discountAmount: number;
   finalAmount: number;
@@ -160,8 +192,10 @@ export interface ClientMembership {
 export interface PaymentRecord {
   paymentId: string;
   receiptNumber: string;
+  transactionRef?: string;
   membershipId?: string;
   clientId: string;
+  memberCode?: string;
   userId: string;
   clientName: string;
   paymentMethod: 'cash' | 'upi' | 'razorpay_online';
@@ -182,19 +216,91 @@ export interface PaymentRecord {
   updatedAt?: unknown;
 }
 
+export interface AgreementVersion {
+  agreementId: string;
+  version: string;
+  title: string;
+  content: string;
+  requiresReacceptance: boolean;
+  isActive: boolean;
+  createdBy: string;
+  createdAt?: unknown;
+}
+
+export interface AgreementAcceptanceRecord {
+  acceptanceId: string;
+  clientId: string;
+  memberCode: string;
+  userId: string;
+  memberFullName: string;
+  mobileNumber: string;
+  membershipPlan: string;
+  agreementId: string;
+  agreementVersion: string;
+  agreementSnapshot: string;
+  acceptanceStatus: 'accepted';
+  acceptanceDateIST: string;
+  acceptanceTimeIST: string;
+  timeZone: string;
+  serverTimestampUtc: string;
+  digitalSignature: string;
+  ipAddress: string;
+  createdAt?: unknown;
+}
+
+export interface PhysicalIdCard {
+  cardId: string;
+  cardNumber: string;
+  clientId: string;
+  memberCode: string;
+  userId: string;
+  memberName: string;
+  photoUrl?: string;
+  planName: string;
+  expiryDate: string;
+  qrCodeToken: string;
+  issuedDate: string;
+  issuedBy: string;
+  status: 'active' | 'deactivated' | 'lost' | 'replaced';
+  reason?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface AttendanceRecord {
   attendanceId: string;
   clientId: string;
+  memberCode?: string;
   userId: string;
   clientName: string;
   dateKey: string;
   checkInTime: string;
   checkOutTime?: string;
+  checkInMethod?: CheckInMethod;
+  staffId?: string;
+  staffName?: string;
+  reason?: string;
+  resultStatus?: string;
   status: 'checked_in' | 'checked_out';
   verifiedBy: string;
   qrVerified: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface AuditLogRecord {
+  logId: string;
+  action: string;
+  actorId: string;
+  actorRole: string;
+  targetId: string;
+  targetName: string;
+  method?: string;
+  outcome: string;
+  reason?: string;
+  dateKey: string;
+  timeIST: string;
+  createdAt?: unknown;
 }
 
 export interface WorkoutPlan {
@@ -276,6 +382,9 @@ export interface NotificationItem {
   targetUserId: string;
   targetRole: 'all' | UserRole;
   category:
+    | 'registration'
+    | 'agreement'
+    | 'id_card'
     | 'expiry'
     | 'payment_success'
     | 'payment_pending'
@@ -335,9 +444,13 @@ export interface ExpenseRecord {
 export interface AppSettings {
   settingId: string;
   gymName: string;
+  logoUrl?: string;
   hiveAppDiscountPercent: number;
   currencyCode: string;
   expiryReminderDays: number;
+  otpExpiryMinutes: number;
+  otpMaxAttempts: number;
+  activeAgreementVersion: string;
   allowClientSelfRegistration: boolean;
   updatedBy: string;
   updatedAt?: unknown;

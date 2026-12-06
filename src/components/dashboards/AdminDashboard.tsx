@@ -14,24 +14,37 @@ import {
   CheckCircle2,
   ClipboardList,
   CreditCard,
+  Database,
   Download,
   Dumbbell,
+  FileCheck2,
+  IdCard,
+  Lock,
   PhoneCall,
   Plus,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Settings,
   Shield,
+  Sparkles,
   Upload,
+  UserPlus,
   Users,
   Video,
 } from 'lucide-react';
 import {
   createStaffWithInvite,
   createTrainerProfile,
+  ensureDefaultPlansAndAgreement,
+  exportJsonBackup,
   exportToCsv,
+  fetchActiveAgreementVersion,
+  fetchAgreementAcceptances,
+  fetchAgreementVersions,
   fetchAppSettings,
   fetchAttendanceRecords,
+  fetchAuditLogs,
   fetchClients,
   fetchExpenses,
   fetchFitnessProgress,
@@ -40,15 +53,19 @@ import {
   fetchMembershipPlans,
   fetchMemberships,
   fetchPayments,
+  fetchPhysicalIdCards,
   fetchStaffAttendance,
   fetchStaffList,
   fetchTrainerAttendance,
   fetchTrainersList,
   fetchWorkoutPlans,
   fetchWorkoutVideos,
+  issuePhysicalIdCard,
   makeId,
+  publishAgreementVersion,
   refundPayment,
   removeStaffRecord,
+  revokeAndRenewMemberQr,
   saveAppSettings,
   saveExpense,
   saveFollowUp,
@@ -58,13 +75,17 @@ import {
   sendNotification,
   todayDateKey,
   updateMembershipStatus,
+  updatePaymentRecord,
   updateStaffPermissions,
   uploadMediaFile,
 } from '../../lib/hiveService';
 import {
   ALL_STAFF_PERMISSIONS,
+  type AgreementAcceptanceRecord,
+  type AgreementVersion,
   type AppSettings,
   type AttendanceRecord,
+  type AuditLogRecord,
   type ClientMembership,
   type ClientProfile,
   type ExpenseRecord,
@@ -74,6 +95,8 @@ import {
   type MembershipPlan,
   type NotificationItem,
   type PaymentRecord,
+  type PhysicalIdCard,
+  type PlanDurationType,
   type StaffAttendanceRecord,
   type StaffMember,
   type StaffPermission,
@@ -84,29 +107,42 @@ import {
   type WorkoutVideo,
 } from '../../types/hive';
 import { AppShell, type NavTab } from '../AppShell';
-import { WORKOUT_CONDITIONING_URL, WORKOUT_STRENGTH_URL } from '../SplashScreen';
+import {
+  HIVE_LOGO_URL,
+  resolveBrandLogoUrl,
+  WORKOUT_CONDITIONING_URL,
+  WORKOUT_STRENGTH_URL,
+} from '../SplashScreen';
+import { AgreementViewerModal } from '../modules/AgreementViewerModal';
 import { ClientRegistrationModal } from '../modules/ClientRegistrationModal';
+import { MemberActivationWizard } from '../modules/MemberActivationWizard';
 import { PaymentCheckoutModal } from '../modules/PaymentCheckoutModal';
+import { PhysicalIdCardModal } from '../modules/PhysicalIdCardModal';
 import { QrScannerModal } from '../modules/QrScannerModal';
 import { ReceiptModal } from '../modules/ReceiptModal';
+import { ReceptionCheckInPanel } from '../modules/ReceptionCheckInPanel';
 
 interface AdminDashboardProps {
   userProfile: UserProfile;
   notifications: NotificationItem[];
   onMarkNotificationRead: (id: string) => void;
   onRefreshNotifications: () => Promise<void>;
+  onBrandingUpdated?: (settings: AppSettings) => void;
   onSignOut: () => void;
 }
 
 const ADMIN_TABS: NavTab[] = [
   { id: 'overview', label: 'Overview', icon: Activity },
-  { id: 'clients', label: 'Clients', icon: Users },
-  { id: 'memberships', label: 'Memberships', icon: Shield },
+  { id: 'checkin', label: '4-Way Check-In', icon: QrCode },
+  { id: 'clients', label: 'Members', icon: Users },
+  { id: 'agreements', label: 'Agreements', icon: FileCheck2 },
+  { id: 'idcards', label: 'ID Cards', icon: IdCard },
+  { id: 'memberships', label: 'Plans & Billing', icon: Shield },
   { id: 'payments', label: 'Payments', icon: CreditCard },
   { id: 'workouts', label: 'Workouts', icon: ClipboardList },
-  { id: 'team', label: 'Staff & Coaches', icon: Dumbbell },
+  { id: 'team', label: 'Team & Audit', icon: Dumbbell },
   { id: 'followups', label: 'Follow-Ups', icon: PhoneCall },
-  { id: 'reports', label: 'Reports', icon: BarChart3 },
+  { id: 'reports', label: 'Reports & Backup', icon: BarChart3 },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -115,26 +151,40 @@ export function AdminDashboard({
   notifications,
   onMarkNotificationRead,
   onRefreshNotifications,
+  onBrandingUpdated,
   onSignOut,
 }: AdminDashboardProps) {
   const [activeTab, setActiveTab] = useState('overview');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [logoStatus, setLogoStatus] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<AppSettings>({
     settingId: 'global',
-    gymName: 'HIVE FITNESS',
+    gymName: 'HIGH FITNESS',
+    logoUrl: '',
     hiveAppDiscountPercent: 10,
     currencyCode: 'INR',
     expiryReminderDays: 7,
+    otpExpiryMinutes: 5,
+    otpMaxAttempts: 3,
+    activeAgreementVersion: 'HF-MA-V1.0',
     allowClientSelfRegistration: true,
     updatedBy: userProfile.uid,
   });
+
   const [clients, setClients] = useState<ClientProfile[]>([]);
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
   const [memberships, setMemberships] = useState<ClientMembership[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [agreementVersions, setAgreementVersions] = useState<AgreementVersion[]>([]);
+  const [activeAgreement, setActiveAgreement] = useState<AgreementVersion | null>(null);
+  const [acceptances, setAcceptances] = useState<AgreementAcceptanceRecord[]>([]);
+  const [idCards, setIdCards] = useState<PhysicalIdCard[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [trainers, setTrainers] = useState<TrainerProfile[]>([]);
   const [staffAtt, setStaffAtt] = useState<StaffAttendanceRecord[]>([]);
@@ -146,6 +196,9 @@ export function AdminDashboard({
   const [workoutVideos, setWorkoutVideos] = useState<WorkoutVideo[]>([]);
 
   // Modals & Interactive States
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardClient, setWizardClient] = useState<ClientProfile | null>(null);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
   const [clientModalOpen, setClientModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientProfile | null>(null);
   const [editingMedical, setEditingMedical] = useState<MedicalRecord | null>(null);
@@ -153,21 +206,45 @@ export function AdminDashboard({
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [checkoutClient, setCheckoutClient] = useState<ClientProfile | null>(null);
   const [receiptPayment, setReceiptPayment] = useState<PaymentRecord | null>(null);
-  const [clientSearch, setClientSearch] = useState('');
+  const [viewingAcceptance, setViewingAcceptance] = useState<AgreementAcceptanceRecord | null>(null);
+  const [viewingCard, setViewingCard] = useState<{ card: PhysicalIdCard; client: ClientProfile } | null>(null);
 
-  // Forms inside tabs
+  // Filters
+  const [clientSearch, setClientSearch] = useState('');
+  const [clientStatusFilter, setClientStatusFilter] = useState<string>('all');
+  const [acceptanceSearch, setAcceptanceSearch] = useState('');
+  const [cardSearch, setCardSearch] = useState('');
+
+  // Membership Plan Form (strictly 3 durations — NO yearly plan)
   const [planName, setPlanName] = useState('');
-  const [planType, setPlanType] = useState<MembershipPlan['durationType']>('monthly');
+  const [planType, setPlanType] = useState<PlanDurationType>('monthly');
   const [planDays, setPlanDays] = useState('30');
   const [planPrice, setPlanPrice] = useState('2500');
   const [planDesc, setPlanDesc] = useState('');
   const [planDiscountable, setPlanDiscountable] = useState(true);
+  const [editingPlanPrices, setEditingPlanPrices] = useState<Record<string, string>>({});
 
+  // Agreement Publish Form
+  const [newAgrVersion, setNewAgrVersion] = useState('HF-MA-V1.1');
+  const [newAgrTitle, setNewAgrTitle] = useState('HIGH FITNESS Membership Agreement & Liability Waiver');
+  const [newAgrContent, setNewAgrContent] = useState('');
+  const [newAgrReaccept, setNewAgrReaccept] = useState(true);
+  const [publishingAgr, setPublishingAgr] = useState(false);
+
+  // Staff & Trainer Forms
   const [staffName, setStaffName] = useState('');
   const [staffEmail, setStaffEmail] = useState('');
   const [staffMobile, setStaffMobile] = useState('');
-  const [staffDesignation, setStaffDesignation] = useState('Front Desk Coordinator');
-  const [staffPerms, setStaffPerms] = useState<StaffPermission[]>(['clients', 'attendance', 'follow_ups']);
+  const [staffDesignation, setStaffDesignation] = useState('Reception Coordinator');
+  const [staffPerms, setStaffPerms] = useState<StaffPermission[]>([
+    'clients',
+    'memberships',
+    'payments',
+    'attendance',
+    'id_cards',
+    'follow_ups',
+  ]);
+  const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
 
   const [trnName, setTrnName] = useState('');
   const [trnEmail, setTrnEmail] = useState('');
@@ -176,6 +253,7 @@ export function AdminDashboard({
   const [trnSched, setTrnSched] = useState('Mon-Sat · 06:00 - 14:00');
   const [trnHours, setTrnHours] = useState('48');
 
+  // Follow-ups, Expenses, Notifications, Workouts
   const [fuName, setFuName] = useState('');
   const [fuPhone, setFuPhone] = useState('');
   const [fuCategory, setFuCategory] = useState<FollowUpRecord['category']>('new_enquiry');
@@ -188,7 +266,7 @@ export function AdminDashboard({
 
   const [notifTitle, setNotifTitle] = useState('');
   const [notifMsg, setNotifMsg] = useState('');
-  const [notifRole, setNotifRole] = useState<'all' | 'client' | 'staff'>('all');
+  const [notifRole, setNotifRole] = useState<'all' | 'client' | 'staff' | 'trainer'>('all');
   const [notifCategory, setNotifCategory] = useState<NotificationItem['category']>('announcement');
 
   const [wpClientId, setWpClientId] = useState('');
@@ -217,6 +295,8 @@ export function AdminDashboard({
     setLoading(true);
     setError(null);
     try {
+      await ensureDefaultPlansAndAgreement(userProfile.uid);
+
       const [
         sData,
         cData,
@@ -224,6 +304,11 @@ export function AdminDashboard({
         mData,
         payData,
         attData,
+        agrVersions,
+        activeAgr,
+        accData,
+        cardsData,
+        auditData,
         stfData,
         trnData,
         stfAttData,
@@ -240,6 +325,11 @@ export function AdminDashboard({
         fetchMemberships('admin', userProfile.uid),
         fetchPayments('admin', userProfile.uid),
         fetchAttendanceRecords('admin', userProfile.uid),
+        fetchAgreementVersions(),
+        fetchActiveAgreementVersion(),
+        fetchAgreementAcceptances('admin', userProfile.uid),
+        fetchPhysicalIdCards('admin', userProfile.uid),
+        fetchAuditLogs(),
         fetchStaffList('admin', userProfile.email),
         fetchTrainersList(),
         fetchStaffAttendance('admin', userProfile.uid),
@@ -250,12 +340,22 @@ export function AdminDashboard({
         fetchWorkoutPlans({ role: 'admin', uid: userProfile.uid, email: userProfile.email }),
         fetchWorkoutVideos('admin', userProfile.uid),
       ]);
+
       setSettings(sData);
       setClients(cData);
       setPlans(pData);
+      const priceDrafts: Record<string, string> = {};
+      for (const pl of pData) priceDrafts[pl.planId] = String(pl.price);
+      setEditingPlanPrices(priceDrafts);
       setMemberships(mData);
       setPayments(payData);
       setAttendance(attData);
+      setAgreementVersions(agrVersions);
+      setActiveAgreement(activeAgr);
+      setNewAgrContent((prev) => prev || activeAgr.content);
+      setAcceptances(accData);
+      setIdCards(cardsData);
+      setAuditLogs(auditData);
       setStaffList(stfData);
       setTrainers(trnData);
       setStaffAtt(stfAttData);
@@ -265,7 +365,9 @@ export function AdminDashboard({
       setProgressLogs(progData);
       setWorkoutPlans(wpData);
       setWorkoutVideos(vidData);
-      if (cData.length > 0 && !wpClientId) setWpClientId(cData[0].clientId);
+      if (cData.length > 0) {
+        setWpClientId((prev) => prev || cData[0].clientId);
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Unable to load dashboard records.');
     } finally {
@@ -281,9 +383,12 @@ export function AdminDashboard({
   const currentMonthPrefix = today.slice(0, 7);
 
   const metrics = useMemo(() => {
-    const activeMemberships = memberships.filter((m) => m.status === 'active').length;
-    const expiredMemberships = memberships.filter((m) => m.status === 'expired').length;
-    const todayCheckIns = attendance.filter((a) => a.dateKey === today).length;
+    const activeMembers = clients.filter((c) => c.membershipStatus === 'active' && c.entryAccessActive).length;
+    const expiredMembers = clients.filter((c) => c.membershipStatus === 'expired').length;
+    const pendingVerification = clients.filter(
+      (c) => !c.agreementAccepted || c.paymentStatus !== 'completed' || c.membershipStatus === 'pending',
+    ).length;
+    const todayCheckIns = attendance.filter((a) => a.dateKey === today && a.resultStatus !== 'Blocked').length;
     const monthlyRevenue = payments
       .filter((p) => p.status !== 'refunded' && p.dateKey.startsWith(currentMonthPrefix))
       .reduce((acc, p) => acc + p.paidAmount, 0);
@@ -294,16 +399,30 @@ export function AdminDashboard({
       .filter((e) => e.dateKey.startsWith(currentMonthPrefix))
       .reduce((acc, e) => acc + e.amount, 0);
 
+    const newRegistrationsThisMonth = memberships.filter((m) =>
+      m.startDate.startsWith(currentMonthPrefix),
+    ).length;
+
+    const expiringSoon = clients.filter((c) => {
+      if (!c.membershipExpiryDate || c.membershipStatus !== 'active') return false;
+      const diffMs = new Date(`${c.membershipExpiryDate}T00:00:00`).getTime() - new Date(`${today}T00:00:00`).getTime();
+      const diffDays = Math.ceil(diffMs / 86400000);
+      return diffDays >= 0 && diffDays <= settings.expiryReminderDays;
+    }).length;
+
     return {
       totalClients: clients.length,
-      activeMemberships,
-      expiredMemberships,
+      activeMembers,
+      expiredMembers,
+      pendingVerification,
       todayCheckIns,
       monthlyRevenue,
       pendingPayments,
       totalExpenses,
+      newRegistrationsThisMonth,
+      expiringSoon,
     };
-  }, [attendance, clients.length, currentMonthPrefix, expenses, memberships, payments, today]);
+  }, [attendance, clients, currentMonthPrefix, expenses, memberships, payments, settings.expiryReminderDays, today]);
 
   const revenueChartData = useMemo(() => {
     const byDate: Record<string, { date: string; revenue: number; checkins: number }> = {};
@@ -323,14 +442,45 @@ export function AdminDashboard({
 
   const filteredClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
-    if (!q) return clients;
-    return clients.filter(
-      (c) =>
+    return clients.filter((c) => {
+      const matchesStatus =
+        clientStatusFilter === 'all'
+          ? true
+          : clientStatusFilter === 'unaccepted'
+            ? !c.agreementAccepted
+            : c.membershipStatus === clientStatusFilter;
+      const matchesQuery =
+        !q ||
         c.fullName.toLowerCase().includes(q) ||
         c.mobile.toLowerCase().includes(q) ||
-        c.email.toLowerCase().includes(q),
+        (c.memberCode || '').toLowerCase().includes(q) ||
+        c.email.toLowerCase().includes(q);
+      return matchesStatus && matchesQuery;
+    });
+  }, [clientSearch, clientStatusFilter, clients]);
+
+  const filteredAcceptances = useMemo(() => {
+    const q = acceptanceSearch.trim().toLowerCase();
+    if (!q) return acceptances;
+    return acceptances.filter(
+      (a) =>
+        a.memberFullName.toLowerCase().includes(q) ||
+        a.memberCode.toLowerCase().includes(q) ||
+        a.mobileNumber.toLowerCase().includes(q) ||
+        a.agreementVersion.toLowerCase().includes(q),
     );
-  }, [clientSearch, clients]);
+  }, [acceptanceSearch, acceptances]);
+
+  const filteredIdCards = useMemo(() => {
+    const q = cardSearch.trim().toLowerCase();
+    if (!q) return idCards;
+    return idCards.filter(
+      (c) =>
+        c.memberName.toLowerCase().includes(q) ||
+        c.memberCode.toLowerCase().includes(q) ||
+        c.cardNumber.toLowerCase().includes(q),
+    );
+  }, [cardSearch, idCards]);
 
   async function openEditClient(c: ClientProfile) {
     setEditingClient(c);
@@ -339,14 +489,56 @@ export function AdminDashboard({
     setClientModalOpen(true);
   }
 
+  function openActivationForClient(c: ClientProfile | null, step: 1 | 2 | 3 | 4 = 1) {
+    setWizardClient(c);
+    setWizardStep(step);
+    setWizardOpen(true);
+  }
+
+  async function handleOpenOrIssueIdCard(client: ClientProfile) {
+    if (!client.agreementAccepted) {
+      setError('Agreement Not Accepted: Member must accept the HIGH FITNESS Membership Agreement before Physical ID Card issuance.');
+      return;
+    }
+    const existing = idCards.find((card) => card.clientId === client.clientId && card.status === 'active');
+    if (existing) {
+      setViewingCard({ card: existing, client });
+      return;
+    }
+    const created = await issuePhysicalIdCard({
+      client,
+      actorUid: userProfile.uid,
+      actorRole: 'admin',
+      reason: 'Issued from Admin portal',
+    });
+    await loadAll();
+    setViewingCard({ card: created, client });
+  }
+
+  async function handleRevokeAndRenewQr(client: ClientProfile) {
+    await revokeAndRenewMemberQr({
+      client,
+      actorUid: userProfile.uid,
+      actorRole: 'admin',
+      reason: 'QR token rotated by administrator',
+    });
+    setActionMsg(`QR pass rotated for ${client.fullName}. Previous QR is now invalid.`);
+    await loadAll();
+  }
+
   async function handleCreatePlan(e: React.FormEvent) {
     e.preventDefault();
+    const daysMap: Record<PlanDurationType, number> = {
+      monthly: 30,
+      three_month: 90,
+      six_month: 180,
+    };
     await saveMembershipPlan(
       {
         planId: makeId('pln'),
         name: planName,
         durationType: planType,
-        durationDays: Number(planDays) || 30,
+        durationDays: Number(planDays) || daysMap[planType],
         price: Number(planPrice) || 0,
         description: planDesc,
         hiveAppDiscountEligible: planDiscountable,
@@ -356,6 +548,57 @@ export function AdminDashboard({
     );
     setPlanName('');
     setPlanDesc('');
+    setActionMsg('Membership plan saved.');
+    await loadAll();
+  }
+
+  async function handleUpdatePlanPrice(plan: MembershipPlan) {
+    const nextPrice = Number(editingPlanPrices[plan.planId]);
+    if (Number.isNaN(nextPrice) || nextPrice < 0) return;
+    await saveMembershipPlan({ ...plan, price: nextPrice }, false);
+    setActionMsg(`Updated ${plan.name} price to ${settings.currencyCode} ${nextPrice}.`);
+    await loadAll();
+  }
+
+  async function handlePublishAgreement(e: React.FormEvent) {
+    e.preventDefault();
+    setPublishingAgr(true);
+    setError(null);
+    try {
+      await publishAgreementVersion({
+        version: newAgrVersion,
+        title: newAgrTitle,
+        content: newAgrContent,
+        requiresReacceptance: newAgrReaccept,
+        createdBy: userProfile.uid,
+        previousVersions: agreementVersions,
+      });
+      setActionMsg(`Published agreement version ${newAgrVersion}.`);
+      await loadAll();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to publish agreement version.');
+    } finally {
+      setPublishingAgr(false);
+    }
+  }
+
+  async function handleMarkPaymentPaid(payment: PaymentRecord) {
+    const client = clients.find((c) => c.clientId === payment.clientId);
+    const ref = window.prompt(
+      `Confirm full settlement of ${settings.currencyCode} ${payment.balanceAfter} for ${payment.clientName}. Enter Transaction Reference (or leave blank for cash):`,
+      payment.transactionRef || `SETTLE-${Date.now().toString().slice(-6)}`,
+    );
+    if (ref === null) return;
+    await updatePaymentRecord({
+      payment,
+      additionalPaid: payment.balanceAfter,
+      transactionRef: ref,
+      notes: 'Settled by Admin',
+      actorUid: userProfile.uid,
+      actorRole: 'admin',
+      clientAgreementAccepted: Boolean(client?.agreementAccepted),
+    });
+    setActionMsg(`Payment ${payment.receiptNumber} marked completed.`);
     await loadAll();
   }
 
@@ -372,6 +615,7 @@ export function AdminDashboard({
     setStaffName('');
     setStaffEmail('');
     setStaffMobile('');
+    setActionMsg('Staff account & login invite created.');
     await loadAll();
   }
 
@@ -384,10 +628,12 @@ export function AdminDashboard({
       specialization: trnSpec,
       scheduleSummary: trnSched,
       workingHoursTarget: Number(trnHours) || 40,
+      createdBy: userProfile.uid,
     });
     setTrnName('');
     setTrnEmail('');
     setTrnMobile('');
+    setActionMsg('Trainer profile & Trainer portal invite created.');
     await loadAll();
   }
 
@@ -422,6 +668,7 @@ export function AdminDashboard({
     setWpTitle('');
     setWpGoal('');
     setWpExercises('');
+    setActionMsg(`Workout plan assigned to ${client.fullName}.`);
     await loadAll();
   }
 
@@ -452,6 +699,7 @@ export function AdminDashboard({
       setVidTitle('');
       setVidUrl('');
       setVidFile(null);
+      setActionMsg('Workout video published.');
       await loadAll();
     } finally {
       setUploadingVideo(false);
@@ -506,16 +754,87 @@ export function AdminDashboard({
     });
     setNotifTitle('');
     setNotifMsg('');
+    setActionMsg('Notification broadcast sent.');
     await onRefreshNotifications();
   }
 
   async function handleSaveSettings(e: React.FormEvent) {
     e.preventDefault();
-    await saveAppSettings({
+    setLogoStatus(null);
+    const nextSettings: AppSettings = {
       ...settings,
       updatedBy: userProfile.uid,
-    });
+    };
+    await saveAppSettings(nextSettings);
+    onBrandingUpdated?.(nextSettings);
+    setLogoStatus('Settings, OTP security policy, and club branding saved.');
     await loadAll();
+  }
+
+  async function handleLogoUpload(file: File) {
+    if (!file.type.startsWith('image/')) {
+      setLogoStatus('Please choose an image file (PNG, JPG, WebP, or SVG).');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setLogoStatus('Logo image must be under 5 MB.');
+      return;
+    }
+    setUploadingLogo(true);
+    setLogoStatus(null);
+    try {
+      const uploadedUrl = await uploadMediaFile('brand_assets', file);
+      const nextSettings: AppSettings = {
+        ...settings,
+        logoUrl: uploadedUrl,
+        updatedBy: userProfile.uid,
+      };
+      setSettings(nextSettings);
+      await saveAppSettings(nextSettings);
+      onBrandingUpdated?.(nextSettings);
+      setLogoStatus('Club logo uploaded and applied across the app.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unable to upload logo file.';
+      setLogoStatus(`Upload failed (${msg}). You can paste a direct image URL below or attach your logo image in chat.`);
+    } finally {
+      setUploadingLogo(false);
+    }
+  }
+
+  async function handleResetDefaultLogo() {
+    const nextSettings: AppSettings = {
+      ...settings,
+      logoUrl: '',
+      updatedBy: userProfile.uid,
+    };
+    setSettings(nextSettings);
+    await saveAppSettings(nextSettings);
+    onBrandingUpdated?.(nextSettings);
+    setLogoStatus('Reverted to the built-in default HIGH FITNESS logo.');
+  }
+
+  function handleFullJsonBackup() {
+    exportJsonBackup(`high-fitness-backup-${today}.json`, {
+      exportedAt: new Date().toISOString(),
+      gymName: settings.gymName,
+      settings,
+      plans,
+      clients,
+      memberships,
+      payments,
+      agreementVersions,
+      agreementAcceptances: acceptances,
+      physicalIdCards: idCards,
+      attendance,
+      auditLogs,
+      staff: staffList,
+      trainers,
+      followUps,
+      expenses,
+      workoutPlans,
+      workoutVideos,
+    });
+    setActionMsg('Full HIGH FITNESS database JSON backup downloaded.');
   }
 
   return (
@@ -527,10 +846,24 @@ export function AdminDashboard({
       notifications={notifications}
       onMarkNotificationRead={onMarkNotificationRead}
       onSignOut={onSignOut}
+      logoUrl={settings.logoUrl}
+      gymName={settings.gymName}
     >
       {error && (
-        <div className="mb-5 text-xs text-[#FCA5A5] bg-[#2B1215] border border-[#7F1D1D] rounded-xl px-4 py-3">
-          {error}
+        <div className="mb-5 text-xs text-[#FCA5A5] bg-[#2B1215] border border-[#7F1D1D] rounded-xl px-4 py-3 flex items-center justify-between gap-2">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} className="text-[#FCA5A5] underline cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {actionMsg && (
+        <div className="mb-5 text-xs text-[#86EFAC] bg-[#0F2417] border border-[#166534] rounded-xl px-4 py-3 flex items-center justify-between gap-2">
+          <span>{actionMsg}</span>
+          <button type="button" onClick={() => setActionMsg(null)} className="text-[#86EFAC] underline cursor-pointer">
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -540,24 +873,28 @@ export function AdminDashboard({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="font-display text-2xl font-bold text-[#F4F5F7]">
-                Business Overview
+                {settings.gymName || 'HIGH FITNESS'} Executive Overview
               </h1>
               <p className="text-xs text-[#8D95A3]">
-                Live Firestore telemetry · {today}
+                Live Firestore Operations · IST {today} · Active Agreement {activeAgreement?.version || settings.activeAgreementVersion}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setEditingClient(null);
-                  setEditingMedical(null);
-                  setClientModalOpen(true);
-                }}
+                onClick={() => openActivationForClient(null, 1)}
                 className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
-                <Plus className="w-4 h-4" />
-                <span>Register Client</span>
+                <UserPlus className="w-4 h-4" />
+                <span>New Member Activation Wizard</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('checkin')}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#13151C] border border-[#D4AF37]/40 text-xs font-medium text-[#E6C667] flex items-center gap-1.5 cursor-pointer"
+              >
+                <QrCode className="w-4 h-4" />
+                <span>4-Way Reception Check-In</span>
               </button>
               <button
                 type="button"
@@ -565,37 +902,21 @@ export function AdminDashboard({
                 className="min-h-[44px] px-4 py-2 rounded-xl bg-[#13151C] border border-[#272932] text-xs font-medium text-[#F4F5F7] flex items-center gap-1.5 hover:border-[#D4AF37] cursor-pointer"
               >
                 <QrCode className="w-4 h-4 text-[#D4AF37]" />
-                <span>Scan QR</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCheckoutClient(null);
-                  setCheckoutOpen(true);
-                }}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#13151C] border border-[#272932] text-xs font-medium text-[#F4F5F7] flex items-center gap-1.5 hover:border-[#D4AF37] cursor-pointer"
-              >
-                <CreditCard className="w-4 h-4 text-[#D4AF37]" />
-                <span>Collect Payment</span>
+                <span>Camera QR Scanner</span>
               </button>
             </div>
           </div>
 
-          {/* KPI Grid */}
-          <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {[
-              { label: 'Total Registered Clients', value: metrics.totalClients },
-              { label: 'Active Memberships', value: metrics.activeMemberships },
-              { label: 'Expired Memberships', value: metrics.expiredMemberships },
-              { label: "Today's Attendance", value: metrics.todayCheckIns },
-              {
-                label: 'Monthly Revenue',
-                value: `${settings.currencyCode} ${metrics.monthlyRevenue.toLocaleString()}`,
-              },
-              {
-                label: 'Pending Balances',
-                value: `${settings.currencyCode} ${metrics.pendingPayments.toLocaleString()}`,
-              },
+              { label: 'Total Members', value: metrics.totalClients },
+              { label: 'Active (Entry Unlocked)', value: metrics.activeMembers },
+              { label: 'Expired Memberships', value: metrics.expiredMembers },
+              { label: 'Pending Agreement / Pay', value: metrics.pendingVerification },
+              { label: "Today's Entry Check-Ins", value: metrics.todayCheckIns },
+              { label: 'Monthly Revenue', value: `${settings.currencyCode} ${metrics.monthlyRevenue.toLocaleString()}` },
+              { label: 'Pending Balances', value: `${settings.currencyCode} ${metrics.pendingPayments.toLocaleString()}` },
+              { label: `Expiring Within ${settings.expiryReminderDays}d`, value: metrics.expiringSoon },
             ].map((kpi) => (
               <div
                 key={kpi.label}
@@ -609,11 +930,10 @@ export function AdminDashboard({
             ))}
           </div>
 
-          {/* Revenue & Attendance Chart */}
           <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-base font-semibold text-[#F4F5F7]">
-                Revenue &amp; Attendance Trend
+                Revenue &amp; Check-In Trend (Last 14 Active Days)
               </h2>
               <button
                 type="button"
@@ -627,7 +947,7 @@ export function AdminDashboard({
 
             {revenueChartData.length === 0 ? (
               <div className="py-12 text-center text-sm text-[#8D95A3]">
-                No transactions or attendance recorded yet. Register clients and record payments to populate analytics.
+                No transactions or attendance recorded yet. Launch the Member Activation Wizard to enroll members.
               </div>
             ) : (
               <div className="h-64 w-full">
@@ -654,99 +974,223 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* CLIENTS TAB */}
+      {/* 4-WAY CHECK-IN & ATTENDANCE TAB */}
+      {activeTab === 'checkin' && (
+        <div className="space-y-6">
+          <ReceptionCheckInPanel
+            clients={clients}
+            idCards={idCards}
+            staffUid={userProfile.uid}
+            staffName={userProfile.displayName}
+            staffRole="admin"
+            canManualOverride={true}
+            onCheckInCompleted={loadAll}
+          />
+
+          <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-4">
+            <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
+              Attendance &amp; Verification Ledger ({attendance.length})
+            </h3>
+            {attendance.length === 0 ? (
+              <p className="text-xs text-[#8D95A3]">No member check-ins logged yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[#1E2028] text-[#8D95A3]">
+                      <th className="py-3 px-3">Date</th>
+                      <th className="py-3 px-3">Member</th>
+                      <th className="py-3 px-3">Method</th>
+                      <th className="py-3 px-3">Check-In / Out</th>
+                      <th className="py-3 px-3">Verified By &amp; Reason</th>
+                      <th className="py-3 px-3">Outcome</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1A1C23]">
+                    {attendance.slice(0, 60).map((a) => (
+                      <tr key={a.attendanceId}>
+                        <td className="py-3 px-3 font-mono tabular-nums text-[#8D95A3]">{a.dateKey}</td>
+                        <td className="py-3 px-3">
+                          <div className="font-medium text-[#F4F5F7]">{a.clientName}</div>
+                          <div className="font-mono text-[11px] text-[#E6C667]">{a.memberCode || '—'}</div>
+                        </td>
+                        <td className="py-3 px-3 uppercase text-[#C0C5CE]">
+                          {(a.checkInMethod || 'qr').replace('_', ' ')}
+                        </td>
+                        <td className="py-3 px-3 font-mono tabular-nums text-[#F4F5F7]">
+                          {a.checkInTime} {a.checkOutTime ? `→ ${a.checkOutTime}` : ''}
+                        </td>
+                        <td className="py-3 px-3 text-[#8D95A3]">
+                          <div>{a.staffName || a.verifiedBy}</div>
+                          {a.reason && <div className="text-[11px] text-[#C0C5CE]">{a.reason}</div>}
+                        </td>
+                        <td className="py-3 px-3 font-semibold text-[#86EFAC]">
+                          {a.resultStatus || 'Entry Allowed'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MEMBERS DIRECTORY TAB */}
       {activeTab === 'clients' && (
         <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <input
-              type="search"
-              value={clientSearch}
-              onChange={(e) => setClientSearch(e.target.value)}
-              placeholder="Search by name, mobile, or email..."
-              className="w-full sm:w-80 min-h-[44px] bg-[#0F1014] border border-[#22242D] rounded-xl px-3.5 py-2 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#D4AF37]"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                setEditingClient(null);
-                setEditingMedical(null);
-                setClientModalOpen(true);
-              }}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Client</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 flex-1">
+              <input
+                type="search"
+                value={clientSearch}
+                onChange={(e) => setClientSearch(e.target.value)}
+                placeholder="Search by Member ID (HF-...), name, mobile, email..."
+                className="w-full sm:w-80 min-h-[44px] bg-[#0F1014] border border-[#22242D] rounded-xl px-3.5 py-2 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#D4AF37]"
+              />
+              <select
+                value={clientStatusFilter}
+                onChange={(e) => setClientStatusFilter(e.target.value)}
+                className="min-h-[44px] bg-[#0F1014] border border-[#22242D] rounded-xl px-3 py-2 text-xs text-[#F4F5F7]"
+              >
+                <option value="all">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="pending">Pending</option>
+                <option value="unaccepted">Agreement Not Accepted</option>
+                <option value="expired">Expired</option>
+                <option value="frozen">Frozen</option>
+                <option value="suspended">Suspended</option>
+              </select>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openActivationForClient(null, 1)}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>Activation Wizard</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingClient(null);
+                  setEditingMedical(null);
+                  setClientModalOpen(true);
+                }}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#13151C] border border-[#272932] text-xs font-medium text-[#F4F5F7] flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4 text-[#D4AF37]" />
+                <span>Quick Profile Only</span>
+              </button>
+            </div>
           </div>
 
           {filteredClients.length === 0 ? (
             <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-10 text-center space-y-3">
-              <p className="text-sm text-[#8D95A3]">No clients registered yet.</p>
-              <button
-                type="button"
-                onClick={() => setClientModalOpen(true)}
-                className="min-h-[44px] px-5 py-2 rounded-xl bg-[#171921] border border-[#D4AF37]/40 text-xs font-semibold text-[#E6C667] cursor-pointer"
-              >
-                Register First Client
-              </button>
+              <p className="text-sm text-[#8D95A3]">No members match your filter.</p>
             </div>
           ) : (
             <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="border-b border-[#1E2028] text-xs text-[#8D95A3]">
-                    <th className="py-3.5 px-4 font-medium">Member</th>
+                    <th className="py-3.5 px-4 font-medium">Member &amp; ID</th>
                     <th className="py-3.5 px-4 font-medium">Contact</th>
-                    <th className="py-3.5 px-4 font-medium">Goal · Trainer</th>
-                    <th className="py-3.5 px-4 font-medium">Status</th>
+                    <th className="py-3.5 px-4 font-medium">Plan &amp; Expiry</th>
+                    <th className="py-3.5 px-4 font-medium">Compliance &amp; Entry Gate</th>
                     <th className="py-3.5 px-4 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1A1C23]">
-                  {filteredClients.map((c) => (
-                    <tr key={c.clientId} className="hover:bg-[#14161D]">
-                      <td className="py-3.5 px-4">
-                        <div className="font-medium text-[#F4F5F7]">
-                          {c.fullName} {c.isMinor ? '· Youth' : ''}
-                        </div>
-                        <div className="text-xs text-[#8D95A3] font-mono tabular-nums">
-                          {c.weightKg} kg · {c.heightCm} cm
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-[#C0C5CE]">
-                        <div className="font-mono tabular-nums">{c.mobile}</div>
-                        <div className="text-[#8D95A3]">{c.email}</div>
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-[#C0C5CE]">
-                        <div>{c.fitnessGoal}</div>
-                        <div className="text-[#8D95A3]">
-                          Coach: {c.assignedTrainerName || 'Unassigned'}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 text-xs uppercase font-semibold text-[#E6C667]">
-                        {c.membershipStatus}
-                      </td>
-                      <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openEditClient(c)}
-                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#171921] text-xs text-[#F4F5F7] hover:border-[#D4AF37] border border-[#272932] cursor-pointer"
-                        >
-                          Edit / Medical
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCheckoutClient(c);
-                            setCheckoutOpen(true);
-                          }}
-                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#1C1A12] border border-[#D4AF37]/40 text-xs text-[#E6C667] cursor-pointer"
-                        >
-                          Bill Plan
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredClients.map((c) => {
+                    const memberAcceptance = acceptances.find((a) => a.clientId === c.clientId);
+                    return (
+                      <tr key={c.clientId} className="hover:bg-[#14161D]">
+                        <td className="py-3.5 px-4">
+                          <div className="font-medium text-[#F4F5F7]">
+                            {c.fullName} {c.isMinor ? '· Youth' : ''}
+                          </div>
+                          <div className="text-xs font-mono text-[#E6C667]">
+                            {c.memberCode || 'ID Pending Agreement'}
+                          </div>
+                          <div className="text-[11px] text-[#8D95A3]">
+                            Trainer: {c.assignedTrainerName || 'Unassigned'}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-xs text-[#C0C5CE]">
+                          <div className="font-mono tabular-nums">{c.mobile}</div>
+                          <div className="text-[#8D95A3]">{c.email || 'No email'}</div>
+                        </td>
+                        <td className="py-3.5 px-4 text-xs">
+                          <div className="text-[#F4F5F7] font-medium">{c.currentPlanName || 'No Plan'}</div>
+                          <div className="font-mono tabular-nums text-[#8D95A3]">
+                            {c.membershipExpiryDate ? `Exp: ${c.membershipExpiryDate}` : 'Unscheduled'}
+                          </div>
+                          <div className="text-[11px] uppercase font-semibold text-[#E6C667] mt-0.5">
+                            {c.membershipStatus} · Pay: {c.paymentStatus || 'unpaid'}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-xs space-y-1">
+                          <div className={c.agreementAccepted ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'}>
+                            {c.agreementAccepted
+                              ? `Agreement Accepted (${c.acceptedAgreementVersion || 'V1.0'})`
+                              : 'Agreement Pending'}
+                          </div>
+                          <div className={c.entryAccessActive ? 'text-[#86EFAC]' : 'text-[#FDE68A]'}>
+                            {c.entryAccessActive ? 'QR + OTP + Card Unlocked' : 'Entry Locked'}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
+                          {(!c.agreementAccepted || c.paymentStatus !== 'completed') && (
+                            <button
+                              type="button"
+                              onClick={() => openActivationForClient(c, c.paymentStatus === 'completed' ? 4 : 2)}
+                              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] text-xs font-semibold cursor-pointer"
+                            >
+                              Complete Activation
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openEditClient(c)}
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#171921] text-xs text-[#F4F5F7] border border-[#272932] cursor-pointer"
+                          >
+                            Edit / Medical
+                          </button>
+                          {memberAcceptance && (
+                            <button
+                              type="button"
+                              onClick={() => setViewingAcceptance(memberAcceptance)}
+                              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#171921] text-xs text-[#E6C667] border border-[#272932] cursor-pointer"
+                            >
+                              Agreement
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleOpenOrIssueIdCard(c)}
+                            disabled={!c.agreementAccepted}
+                            title={c.agreementAccepted ? 'View or Issue Physical ID Card' : 'Requires accepted agreement'}
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#171921] text-xs text-[#C0C5CE] border border-[#272932] disabled:opacity-40 cursor-pointer"
+                          >
+                            ID Card
+                          </button>
+                          {c.agreementAccepted && (
+                            <button
+                              type="button"
+                              onClick={() => handleRevokeAndRenewQr(c)}
+                              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#2B1215] text-xs text-[#FCA5A5] cursor-pointer"
+                              title="Revoke current QR token and issue a fresh token"
+                            >
+                              Rotate QR
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -754,18 +1198,277 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* MEMBERSHIPS TAB */}
+      {/* AGREEMENTS & IMMUTABLE ACCEPTANCES TAB */}
+      {activeTab === 'agreements' && (
+        <div className="space-y-6">
+          <div className="grid lg:grid-cols-12 gap-6">
+            <form
+              onSubmit={handlePublishAgreement}
+              className="lg:col-span-6 bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
+                  Publish Agreement Version
+                </h3>
+                <span className="text-xs font-mono text-[#E6C667]">
+                  Active: {activeAgreement?.version || settings.activeAgreementVersion}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs text-[#C0C5CE]">Version Tag *</span>
+                  <input
+                    type="text"
+                    required
+                    value={newAgrVersion}
+                    onChange={(e) => setNewAgrVersion(e.target.value)}
+                    placeholder="HF-MA-V1.1"
+                    className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm font-mono text-[#F4F5F7]"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs text-[#C0C5CE]">Document Title *</span>
+                  <input
+                    type="text"
+                    required
+                    value={newAgrTitle}
+                    onChange={(e) => setNewAgrTitle(e.target.value)}
+                    className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-xs text-[#C0C5CE]">Full Agreement Legal Text *</span>
+                <textarea
+                  rows={10}
+                  required
+                  value={newAgrContent}
+                  onChange={(e) => setNewAgrContent(e.target.value)}
+                  className="w-full bg-[#070709] border border-[#272932] rounded-xl px-3 py-2.5 text-xs text-[#C0C5CE] leading-relaxed"
+                />
+              </label>
+
+              <label className="flex items-center gap-2.5 text-xs text-[#F4F5F7] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newAgrReaccept}
+                  onChange={(e) => setNewAgrReaccept(e.target.checked)}
+                  className="w-4 h-4 accent-[#D4AF37]"
+                />
+                <span>
+                  Require existing members to re-accept this updated agreement version before next gym entry
+                </span>
+              </label>
+
+              <button
+                type="submit"
+                disabled={publishingAgr}
+                className="w-full min-h-[44px] rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] font-semibold text-xs cursor-pointer"
+              >
+                {publishingAgr ? 'Publishing...' : 'Publish New Agreement Version'}
+              </button>
+            </form>
+
+            <div className="lg:col-span-6 bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-4">
+              <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
+                Agreement Version History ({agreementVersions.length})
+              </h3>
+              <div className="space-y-3 max-h-[430px] overflow-y-auto pr-1">
+                {agreementVersions.map((ver) => (
+                  <div
+                    key={ver.agreementId}
+                    className={`p-4 rounded-xl border space-y-1.5 ${
+                      ver.isActive
+                        ? 'bg-[#17150E] border-[#D4AF37]/50'
+                        : 'bg-[#090A0D] border-[#1E2028]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-sm font-bold text-[#E6C667]">{ver.version}</span>
+                      <span className="text-[11px] uppercase font-semibold text-[#C0C5CE]">
+                        {ver.isActive ? 'ACTIVE' : 'ARCHIVED'}
+                        {ver.requiresReacceptance ? ' · RE-ACCEPTANCE REQ.' : ''}
+                      </span>
+                    </div>
+                    <div className="text-xs font-medium text-[#F4F5F7]">{ver.title}</div>
+                    <div className="text-[11px] text-[#8D95A3] line-clamp-3">{ver.content}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
+                  Immutable Digital Acceptance Records ({acceptances.length})
+                </h3>
+                <p className="text-xs text-[#8D95A3]">
+                  Tamper-protected records storing IST date/time, server UTC timestamp, lawful IP, electronic signature, and full agreement snapshot.
+                </p>
+              </div>
+              <input
+                type="search"
+                value={acceptanceSearch}
+                onChange={(e) => setAcceptanceSearch(e.target.value)}
+                placeholder="Filter by Member ID, name, mobile, version..."
+                className="w-full sm:w-72 min-h-[42px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-1.5 text-xs text-[#F4F5F7]"
+              />
+            </div>
+
+            {filteredAcceptances.length === 0 ? (
+              <p className="text-xs text-[#8D95A3]">No agreement acceptances recorded yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[#1E2028] text-[#8D95A3]">
+                      <th className="py-3 px-3">Acceptance ID</th>
+                      <th className="py-3 px-3">Member &amp; ID</th>
+                      <th className="py-3 px-3">Plan · Version</th>
+                      <th className="py-3 px-3">IST Date &amp; Time</th>
+                      <th className="py-3 px-3">Signature &amp; IP</th>
+                      <th className="py-3 px-3 text-right">Record</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1A1C23]">
+                    {filteredAcceptances.map((rec) => (
+                      <tr key={rec.acceptanceId}>
+                        <td className="py-3 px-3 font-mono text-[#C0C5CE]">{rec.acceptanceId}</td>
+                        <td className="py-3 px-3">
+                          <div className="font-medium text-[#F4F5F7]">{rec.memberFullName}</div>
+                          <div className="font-mono text-[#E6C667]">{rec.memberCode}</div>
+                        </td>
+                        <td className="py-3 px-3 text-[#C0C5CE]">
+                          <div>{rec.membershipPlan}</div>
+                          <div className="font-mono text-[11px] text-[#8D95A3]">{rec.agreementVersion}</div>
+                        </td>
+                        <td className="py-3 px-3 font-mono tabular-nums text-[#F4F5F7]">
+                          {rec.acceptanceDateIST} · {rec.acceptanceTimeIST}
+                        </td>
+                        <td className="py-3 px-3 text-[#8D95A3]">
+                          <div className="italic text-[#F4F5F7]">{rec.digitalSignature}</div>
+                          <div className="font-mono text-[11px]">IP: {rec.ipAddress}</div>
+                        </td>
+                        <td className="py-3 px-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setViewingAcceptance(rec)}
+                            className="min-h-[34px] px-3 py-1 rounded-lg bg-[#171921] border border-[#D4AF37]/40 text-xs text-[#E6C667] cursor-pointer"
+                          >
+                            View / Print
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* PHYSICAL ID CARDS TAB */}
+      {activeTab === 'idcards' && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-lg font-semibold text-[#F4F5F7]">
+                Physical ID Card Management ({idCards.length})
+              </h2>
+              <p className="text-xs text-[#8D95A3]">
+                Cards can only be issued after payment confirmation and Digital Membership Agreement acceptance.
+              </p>
+            </div>
+            <input
+              type="search"
+              value={cardSearch}
+              onChange={(e) => setCardSearch(e.target.value)}
+              placeholder="Search Card No, Member ID, Name..."
+              className="w-full sm:w-72 min-h-[42px] bg-[#0F1014] border border-[#22242D] rounded-xl px-3.5 py-2 text-xs text-[#F4F5F7]"
+            />
+          </div>
+
+          <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[#1E2028] text-[#8D95A3]">
+                  <th className="py-3 px-4">Card Number</th>
+                  <th className="py-3 px-4">Member &amp; ID</th>
+                  <th className="py-3 px-4">Plan · Expiry</th>
+                  <th className="py-3 px-4">Issued</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Manage</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1A1C23]">
+                {filteredIdCards.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-[#8D95A3]">
+                      No physical ID cards issued yet. Issue from the Members tab after agreement acceptance.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredIdCards.map((card) => {
+                    const matchedClient = clients.find((c) => c.clientId === card.clientId);
+                    return (
+                      <tr key={card.cardId}>
+                        <td className="py-3 px-4 font-mono text-[#E6C667]">{card.cardNumber}</td>
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-[#F4F5F7]">{card.memberName}</div>
+                          <div className="font-mono text-[#8D95A3]">{card.memberCode}</div>
+                        </td>
+                        <td className="py-3 px-4 text-[#C0C5CE]">
+                          <div>{card.planName}</div>
+                          <div className="font-mono text-[#8D95A3]">Exp: {card.expiryDate}</div>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-[#8D95A3]">{card.issuedDate}</td>
+                        <td className="py-3 px-4 uppercase font-semibold">
+                          <span className={card.status === 'active' ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'}>
+                            {card.status}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          {matchedClient && (
+                            <button
+                              type="button"
+                              onClick={() => setViewingCard({ card, client: matchedClient })}
+                              className="min-h-[34px] px-3 py-1 rounded-lg bg-[#171921] border border-[#D4AF37]/40 text-xs text-[#E6C667] cursor-pointer"
+                            >
+                              Print / Reissue / Status
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* PLANS & MEMBERSHIPS TAB (Strictly 3 Plans — NO Yearly Plan) */}
       {activeTab === 'memberships' && (
         <div className="space-y-6">
           <div className="grid lg:grid-cols-12 gap-6">
-            {/* Create Membership Plan */}
             <form
               onSubmit={handleCreatePlan}
               className="lg:col-span-5 bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-4"
             >
-              <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
-                Create Membership Plan
-              </h3>
+              <div>
+                <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
+                  Add / Configure Membership Plan
+                </h3>
+                <p className="text-xs text-[#8D95A3]">
+                  HIGH FITNESS supports strictly 3 durations: Monthly, Quarterly (3 Months), and Half-Yearly (6 Months).
+                </p>
+              </div>
               <label className="block space-y-1">
                 <span className="text-xs text-[#C0C5CE]">Plan Name *</span>
                 <input
@@ -773,31 +1476,28 @@ export function AdminDashboard({
                   required
                   value={planName}
                   onChange={(e) => setPlanName(e.target.value)}
-                  placeholder="Quarterly Gold Performance"
+                  placeholder="Quarterly Gold Performance (3 Months)"
                   className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
                 />
               </label>
 
               <div className="grid grid-cols-3 gap-3">
                 <label className="block space-y-1">
-                  <span className="text-xs text-[#C0C5CE]">Tier</span>
+                  <span className="text-xs text-[#C0C5CE]">Duration</span>
                   <select
                     value={planType}
                     onChange={(e) => {
-                      const val = e.target.value as MembershipPlan['durationType'];
+                      const val = e.target.value as PlanDurationType;
                       setPlanType(val);
                       if (val === 'monthly') setPlanDays('30');
                       if (val === 'three_month') setPlanDays('90');
                       if (val === 'six_month') setPlanDays('180');
-                      if (val === 'annual') setPlanDays('365');
                     }}
                     className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-2 py-2 text-xs text-[#F4F5F7]"
                   >
                     <option value="monthly">Monthly</option>
-                    <option value="three_month">3 Months</option>
-                    <option value="six_month">6 Months</option>
-                    <option value="annual">Annual</option>
-                    <option value="custom">Custom</option>
+                    <option value="three_month">Quarterly (3M)</option>
+                    <option value="six_month">Half-Yearly (6M)</option>
                   </select>
                 </label>
                 <label className="block space-y-1">
@@ -806,6 +1506,7 @@ export function AdminDashboard({
                     type="number"
                     required
                     min={1}
+                    max={185}
                     value={planDays}
                     onChange={(e) => setPlanDays(e.target.value)}
                     className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm font-mono tabular-nums text-[#F4F5F7]"
@@ -830,7 +1531,7 @@ export function AdminDashboard({
                   type="text"
                   value={planDesc}
                   onChange={(e) => setPlanDesc(e.target.value)}
-                  placeholder="Full gym floor, locker access, and trainer assessment"
+                  placeholder="Full gym floor, locker access, and coaching assessment"
                   className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
                 />
               </label>
@@ -842,7 +1543,7 @@ export function AdminDashboard({
                   onChange={(e) => setPlanDiscountable(e.target.checked)}
                   className="w-4 h-4 accent-[#D4AF37]"
                 />
-                <span>Eligible for 10% Special HIVE App Discount</span>
+                <span>Eligible for App Promo Discount ({settings.hiveAppDiscountPercent}%)</span>
               </label>
 
               <button
@@ -853,48 +1554,53 @@ export function AdminDashboard({
               </button>
             </form>
 
-            {/* Active Plans Catalog */}
             <div className="lg:col-span-7 bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-4">
               <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
-                Configured Plans ({plans.length})
+                Official HIGH FITNESS Plans ({plans.length})
               </h3>
-              {plans.length === 0 ? (
-                <p className="text-sm text-[#8D95A3] py-6">
-                  Create Monthly, 3-Month, 6-Month, Annual, or Custom plans on the left.
-                </p>
-              ) : (
-                <div className="divide-y divide-[#1E2028]">
-                  {plans.map((p) => (
-                    <div key={p.planId} className="py-3.5 flex items-center justify-between gap-4">
-                      <div>
-                        <div className="text-sm font-semibold text-[#F4F5F7]">{p.name}</div>
-                        <div className="text-xs text-[#8D95A3]">
-                          {p.durationDays} days · {p.hiveAppDiscountEligible ? '10% HIVE Discount Eligible' : 'Standard Rate'}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <span className="font-mono tabular-nums text-sm font-bold text-[#E6C667]">
-                          {settings.currencyCode} {p.price}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await saveMembershipPlan({ ...p, isActive: !p.isActive }, false);
-                            await loadAll();
-                          }}
-                          className="min-h-[34px] px-3 py-1 rounded-lg bg-[#171921] border border-[#272932] text-xs text-[#C0C5CE] cursor-pointer"
-                        >
-                          {p.isActive ? 'Disable' : 'Enable'}
-                        </button>
+              <div className="divide-y divide-[#1E2028]">
+                {plans.map((p) => (
+                  <div key={p.planId} className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-[180px] flex-1">
+                      <div className="text-sm font-semibold text-[#F4F5F7]">{p.name}</div>
+                      <div className="text-xs text-[#8D95A3]">
+                        {p.durationDays} days · {p.hiveAppDiscountEligible ? 'Discount Eligible' : 'Standard Rate'}
                       </div>
                     </div>
-                  ))}
-                </div>
-              )}
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        value={editingPlanPrices[p.planId] ?? String(p.price)}
+                        onChange={(e) =>
+                          setEditingPlanPrices({ ...editingPlanPrices, [p.planId]: e.target.value })
+                        }
+                        className="w-28 min-h-[36px] bg-[#070709] border border-[#272932] rounded-lg px-2.5 py-1 text-xs font-mono tabular-nums text-[#E6C667]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleUpdatePlanPrice(p)}
+                        className="min-h-[36px] px-3 py-1 rounded-lg bg-[#171921] border border-[#D4AF37]/40 text-xs text-[#E6C667] cursor-pointer"
+                      >
+                        Update Price
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await saveMembershipPlan({ ...p, isActive: !p.isActive }, false);
+                          await loadAll();
+                        }}
+                        className="min-h-[36px] px-3 py-1 rounded-lg bg-[#171921] border border-[#272932] text-xs text-[#C0C5CE] cursor-pointer"
+                      >
+                        {p.isActive ? 'Disable' : 'Enable'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
 
-          {/* Client Subscriptions */}
           <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
@@ -929,7 +1635,10 @@ export function AdminDashboard({
                   <tbody className="divide-y divide-[#1A1C23]">
                     {memberships.map((m) => (
                       <tr key={m.membershipId}>
-                        <td className="py-3 px-3 font-medium text-[#F4F5F7]">{m.clientName}</td>
+                        <td className="py-3 px-3">
+                          <div className="font-medium text-[#F4F5F7]">{m.clientName}</div>
+                          <div className="font-mono text-[11px] text-[#E6C667]">{m.memberCode || '—'}</div>
+                        </td>
                         <td className="py-3 px-3 text-[#C0C5CE]">{m.planName}</td>
                         <td className="py-3 px-3 font-mono tabular-nums text-[#8D95A3]">
                           {m.startDate} to {m.endDate}
@@ -945,7 +1654,16 @@ export function AdminDashboard({
                             <button
                               type="button"
                               onClick={async () => {
-                                await updateMembershipStatus(m.membershipId, m.clientId, 'frozen', 'Admin freeze');
+                                await updateMembershipStatus(
+                                  m.membershipId,
+                                  m.clientId,
+                                  'frozen',
+                                  'Admin freeze',
+                                  true,
+                                  userProfile.uid,
+                                  'admin',
+                                  m.clientName,
+                                );
                                 await loadAll();
                               }}
                               className="px-2.5 py-1 rounded-lg bg-[#171921] text-[#C0C5CE] cursor-pointer"
@@ -957,7 +1675,16 @@ export function AdminDashboard({
                             <button
                               type="button"
                               onClick={async () => {
-                                await updateMembershipStatus(m.membershipId, m.clientId, 'active', '');
+                                await updateMembershipStatus(
+                                  m.membershipId,
+                                  m.clientId,
+                                  'active',
+                                  'Unfrozen by Admin',
+                                  true,
+                                  userProfile.uid,
+                                  'admin',
+                                  m.clientName,
+                                );
                                 await loadAll();
                               }}
                               className="px-2.5 py-1 rounded-lg bg-[#171921] text-[#86EFAC] cursor-pointer"
@@ -965,11 +1692,41 @@ export function AdminDashboard({
                               Unfreeze
                             </button>
                           )}
+                          {m.status !== 'suspended' && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await updateMembershipStatus(
+                                  m.membershipId,
+                                  m.clientId,
+                                  'suspended',
+                                  'Admin suspension',
+                                  true,
+                                  userProfile.uid,
+                                  'admin',
+                                  m.clientName,
+                                );
+                                await loadAll();
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-[#2B1D12] text-[#FDBA74] cursor-pointer"
+                            >
+                              Suspend
+                            </button>
+                          )}
                           {m.status !== 'cancelled' && (
                             <button
                               type="button"
                               onClick={async () => {
-                                await updateMembershipStatus(m.membershipId, m.clientId, 'cancelled', 'Admin cancel');
+                                await updateMembershipStatus(
+                                  m.membershipId,
+                                  m.clientId,
+                                  'cancelled',
+                                  'Admin cancel',
+                                  true,
+                                  userProfile.uid,
+                                  'admin',
+                                  m.clientName,
+                                );
                                 await loadAll();
                               }}
                               className="px-2.5 py-1 rounded-lg bg-[#2B1215] text-[#FCA5A5] cursor-pointer"
@@ -996,8 +1753,8 @@ export function AdminDashboard({
               <h2 className="font-display text-lg font-semibold text-[#F4F5F7]">
                 Payment Ledger &amp; Expenses
               </h2>
-              <p className="text-xs text-[#8D95A3]">
-                Monthly Revenue: {settings.currencyCode} {metrics.monthlyRevenue.toLocaleString()} · Expenses: {settings.currencyCode} {metrics.totalExpenses.toLocaleString()}
+              <p className="text-xs text-[#8D95A3] font-mono tabular-nums">
+                Monthly Revenue: {settings.currencyCode} {metrics.monthlyRevenue.toLocaleString()} · Expenses: {settings.currencyCode} {metrics.totalExpenses.toLocaleString()} · Net: {settings.currencyCode} {(metrics.monthlyRevenue - metrics.totalExpenses).toLocaleString()}
               </p>
             </div>
             <button
@@ -1017,10 +1774,10 @@ export function AdminDashboard({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-[#1E2028] text-[#8D95A3]">
-                  <th className="py-3 px-4">Receipt</th>
+                  <th className="py-3 px-4">Receipt &amp; Ref</th>
                   <th className="py-3 px-4">Member</th>
                   <th className="py-3 px-4">Method</th>
-                  <th className="py-3 px-4">Original · Discount · Paid</th>
+                  <th className="py-3 px-4">Original · Discount · Paid · Balance</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
@@ -1035,16 +1792,35 @@ export function AdminDashboard({
                 ) : (
                   payments.map((p) => (
                     <tr key={p.paymentId}>
-                      <td className="py-3 px-4 font-mono text-[#E6C667]">{p.receiptNumber}</td>
-                      <td className="py-3 px-4 text-[#F4F5F7] font-medium">{p.clientName}</td>
+                      <td className="py-3 px-4">
+                        <div className="font-mono text-[#E6C667]">{p.receiptNumber}</div>
+                        <div className="font-mono text-[11px] text-[#8D95A3]">{p.transactionRef || '—'}</div>
+                      </td>
+                      <td className="py-3 px-4 text-[#F4F5F7] font-medium">
+                        <div>{p.clientName}</div>
+                        <div className="font-mono text-[11px] text-[#8D95A3]">{p.memberCode || ''}</div>
+                      </td>
                       <td className="py-3 px-4 uppercase text-[#C0C5CE]">
                         {p.paymentMethod.replace('_', ' ')}
                       </td>
                       <td className="py-3 px-4 font-mono tabular-nums text-[#F4F5F7]">
-                        {p.originalAmount} · -{p.discountAmount} ({p.discountPercent}%) · Paid {p.paidAmount}
+                        {p.originalAmount} · -{p.discountAmount} · Paid {p.paidAmount} · Due {p.balanceAfter}
                       </td>
-                      <td className="py-3 px-4 uppercase font-semibold text-[#C0C5CE]">{p.status}</td>
+                      <td className="py-3 px-4 uppercase font-semibold">
+                        <span className={p.status === 'completed' ? 'text-[#86EFAC]' : p.status === 'pending' ? 'text-[#FDE68A]' : 'text-[#FCA5A5]'}>
+                          {p.status}
+                        </span>
+                      </td>
                       <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap">
+                        {p.status === 'pending' && p.balanceAfter > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkPaymentPaid(p)}
+                            className="px-2.5 py-1 rounded-lg bg-[#0F2417] border border-[#166534] text-[#86EFAC] cursor-pointer"
+                          >
+                            Mark Paid
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setReceiptPayment(p)}
@@ -1072,7 +1848,6 @@ export function AdminDashboard({
             </table>
           </div>
 
-          {/* Expenses Logger */}
           <div className="grid lg:grid-cols-12 gap-6">
             <form
               onSubmit={handleAddExpense}
@@ -1160,10 +1935,10 @@ export function AdminDashboard({
                 onChange={(e) => setWpClientId(e.target.value)}
                 className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
               >
-                {clients.length === 0 && <option value="">Register a client first</option>}
+                {clients.length === 0 && <option value="">Register a member first</option>}
                 {clients.map((c) => (
                   <option key={c.clientId} value={c.clientId}>
-                    {c.fullName}
+                    {c.fullName} {c.memberCode ? `(${c.memberCode})` : ''}
                   </option>
                 ))}
               </select>
@@ -1286,7 +2061,7 @@ export function AdminDashboard({
                   onChange={(e) => setVidTarget(e.target.value)}
                   className="min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-xs text-[#F4F5F7]"
                 >
-                  <option value="all">All Clients</option>
+                  <option value="all">All Members</option>
                   {clients
                     .filter((c) => c.userId)
                     .map((c) => (
@@ -1363,17 +2138,16 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* STAFF & COACHES TAB */}
+      {/* STAFF, TRAINERS & AUDIT LOGS TAB */}
       {activeTab === 'team' && (
         <div className="space-y-6">
           <div className="grid lg:grid-cols-2 gap-6">
-            {/* Add Staff */}
             <form
               onSubmit={handleCreateStaff}
               className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-4"
             >
               <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
-                Invite &amp; Add Staff Member
+                Invite Reception Staff Member
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
@@ -1438,16 +2212,15 @@ export function AdminDashboard({
               </button>
             </form>
 
-            {/* Add Coach Directory Profile (no separate Trainer login) */}
             <form
               onSubmit={handleCreateTrainer}
               className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-4"
             >
               <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
-                Add Floor Coach Profile
+                Invite &amp; Add Trainer Profile
               </h3>
               <p className="text-xs text-[#8D95A3]">
-                Directory entry for assigning coaches to clients and training schedules.
+                Creates both the coach directory record and a role-locked Trainer Login invite (assigned members &amp; workouts only; no billing access).
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
@@ -1455,7 +2228,7 @@ export function AdminDashboard({
                   required
                   value={trnName}
                   onChange={(e) => setTrnName(e.target.value)}
-                  placeholder="Coach Name"
+                  placeholder="Trainer Name"
                   className="min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
                 />
                 <input
@@ -1463,7 +2236,7 @@ export function AdminDashboard({
                   required
                   value={trnEmail}
                   onChange={(e) => setTrnEmail(e.target.value)}
-                  placeholder="Coach Email"
+                  placeholder="Trainer Google / Login Email"
                   className="min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
                 />
                 <input
@@ -1505,31 +2278,37 @@ export function AdminDashboard({
                 type="submit"
                 className="w-full min-h-[44px] rounded-xl bg-[#171921] border border-[#D4AF37]/50 text-[#E6C667] font-semibold text-xs cursor-pointer"
               >
-                Save Coach Profile
+                Create Trainer Account &amp; Invite
               </button>
             </form>
           </div>
 
-          {/* Staff & Trainer Directory */}
           <div className="grid lg:grid-cols-2 gap-6">
             <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-3">
               <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
-                Staff Directory ({staffList.length})
+                Reception Staff ({staffList.length})
               </h3>
               {staffList.length === 0 ? (
                 <p className="text-xs text-[#8D95A3]">No staff members added yet.</p>
               ) : (
                 <div className="divide-y divide-[#1E2028] text-xs">
                   {staffList.map((s) => (
-                    <div key={s.staffId} className="py-3 space-y-1.5">
-                      <div className="flex items-center justify-between">
+                    <div key={s.staffId} className="py-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
                         <div>
                           <div className="font-semibold text-[#F4F5F7]">{s.fullName}</div>
                           <div className="text-[#8D95A3]">
                             {s.designation} · {s.email}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingStaffId(editingStaffId === s.staffId ? null : s.staffId)}
+                            className="px-2.5 py-1 rounded-lg bg-[#171921] text-[#C0C5CE] cursor-pointer"
+                          >
+                            Permissions
+                          </button>
                           <button
                             type="button"
                             onClick={async () => {
@@ -1560,6 +2339,30 @@ export function AdminDashboard({
                       <div className="text-[11px] text-[#A0A7B4]">
                         Permissions: {s.permissions.join(', ') || 'None'}
                       </div>
+                      {editingStaffId === s.staffId && (
+                        <div className="bg-[#090A0D] border border-[#22242D] rounded-xl p-3 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {ALL_STAFF_PERMISSIONS.map((perm) => {
+                            const has = s.permissions.includes(perm.id);
+                            return (
+                              <label key={perm.id} className="flex items-center gap-2 text-[11px] text-[#C0C5CE] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={has}
+                                  onChange={async (e) => {
+                                    const nextPerms = e.target.checked
+                                      ? [...s.permissions, perm.id]
+                                      : s.permissions.filter((p) => p !== perm.id);
+                                    await updateStaffPermissions(s.staffId, s.userId, nextPerms, s.status);
+                                    await loadAll();
+                                  }}
+                                  className="w-3.5 h-3.5 accent-[#D4AF37]"
+                                />
+                                <span>{perm.label}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1568,7 +2371,7 @@ export function AdminDashboard({
 
             <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-3">
               <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
-                Trainers ({trainers.length}) &amp; Attendance ({trainerAtt.length + staffAtt.length})
+                Trainers ({trainers.length}) &amp; Team Shifts ({trainerAtt.length + staffAtt.length})
               </h3>
               {trainers.length === 0 ? (
                 <p className="text-xs text-[#8D95A3]">No trainers added yet.</p>
@@ -1585,6 +2388,49 @@ export function AdminDashboard({
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Immutable Audit Logs */}
+          <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-semibold text-[#F4F5F7] flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#D4AF37]" />
+                <span>Immutable Security &amp; Entry Audit Logs ({auditLogs.length})</span>
+              </h3>
+            </div>
+            {auditLogs.length === 0 ? (
+              <p className="text-xs text-[#8D95A3]">No audit events logged yet.</p>
+            ) : (
+              <div className="overflow-x-auto max-h-[340px]">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[#1E2028] text-[#8D95A3]">
+                      <th className="py-2.5 px-3">Date &amp; IST</th>
+                      <th className="py-2.5 px-3">Action</th>
+                      <th className="py-2.5 px-3">Actor Role</th>
+                      <th className="py-2.5 px-3">Target</th>
+                      <th className="py-2.5 px-3">Outcome &amp; Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1A1C23]">
+                    {auditLogs.slice(0, 80).map((log) => (
+                      <tr key={log.logId}>
+                        <td className="py-2.5 px-3 font-mono text-[#8D95A3]">
+                          {log.dateKey} {log.timeIST}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[#E6C667]">{log.action}</td>
+                        <td className="py-2.5 px-3 uppercase text-[#C0C5CE]">{log.actorRole}</td>
+                        <td className="py-2.5 px-3 text-[#F4F5F7]">{log.targetName}</td>
+                        <td className="py-2.5 px-3 text-[#C0C5CE]">
+                          <span className="font-semibold">{log.outcome}</span>
+                          {log.reason ? ` — ${log.reason}` : ''}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1693,29 +2539,40 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* REPORTS & EXPORT TAB */}
+      {/* REPORTS & FULL BACKUP TAB */}
       {activeTab === 'reports' && (
         <div className="space-y-6">
-          <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 flex flex-wrap items-end justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="block space-y-1">
-                <span className="text-xs text-[#C0C5CE]">From Date</span>
-                <input
-                  type="date"
-                  value={reportStart}
-                  onChange={(e) => setReportStart(e.target.value)}
-                  className="min-h-[42px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-1.5 text-xs text-[#F4F5F7]"
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className="text-xs text-[#C0C5CE]">To Date</span>
-                <input
-                  type="date"
-                  value={reportEnd}
-                  onChange={(e) => setReportEnd(e.target.value)}
-                  className="min-h-[42px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-1.5 text-xs text-[#F4F5F7]"
-                />
-              </label>
+          <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs text-[#C0C5CE]">From Date</span>
+                  <input
+                    type="date"
+                    value={reportStart}
+                    onChange={(e) => setReportStart(e.target.value)}
+                    className="min-h-[42px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-1.5 text-xs text-[#F4F5F7]"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs text-[#C0C5CE]">To Date</span>
+                  <input
+                    type="date"
+                    value={reportEnd}
+                    onChange={(e) => setReportEnd(e.target.value)}
+                    className="min-h-[42px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-1.5 text-xs text-[#F4F5F7]"
+                  />
+                </label>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleFullJsonBackup}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Database className="w-4 h-4" />
+                <span>Download Full System JSON Backup</span>
+              </button>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -1723,11 +2580,13 @@ export function AdminDashboard({
                 type="button"
                 onClick={() =>
                   exportToCsv(
-                    `hive-revenue-${reportStart}-to-${reportEnd}.csv`,
+                    `high-fitness-revenue-${reportStart}-to-${reportEnd}.csv`,
                     payments
                       .filter((p) => p.dateKey >= reportStart && p.dateKey <= reportEnd)
                       .map((p) => ({
                         receiptNumber: p.receiptNumber,
+                        transactionRef: p.transactionRef || '',
+                        memberCode: p.memberCode || '',
                         clientName: p.clientName,
                         method: p.paymentMethod,
                         originalAmount: p.originalAmount,
@@ -1739,52 +2598,108 @@ export function AdminDashboard({
                       })),
                   )
                 }
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#171921] border border-[#D4AF37]/40 text-xs font-semibold text-[#E6C667] flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>Export Revenue CSV</span>
+                <span>Revenue CSV</span>
               </button>
               <button
                 type="button"
                 onClick={() =>
                   exportToCsv(
-                    `hive-attendance-${reportStart}-to-${reportEnd}.csv`,
+                    `high-fitness-attendance-${reportStart}-to-${reportEnd}.csv`,
                     attendance
                       .filter((a) => a.dateKey >= reportStart && a.dateKey <= reportEnd)
                       .map((a) => ({
+                        memberCode: a.memberCode || '',
                         clientName: a.clientName,
+                        method: a.checkInMethod || 'qr',
                         dateKey: a.dateKey,
                         checkInTime: a.checkInTime,
                         checkOutTime: a.checkOutTime || '',
-                        status: a.status,
+                        outcome: a.resultStatus || 'Entry Allowed',
+                        staffName: a.staffName || a.verifiedBy,
+                        reason: a.reason || '',
                       })),
                   )
                 }
                 className="min-h-[42px] px-4 py-2 rounded-xl bg-[#171921] border border-[#272932] text-xs font-semibold text-[#F4F5F7] flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>Export Attendance CSV</span>
+                <span>Attendance CSV</span>
               </button>
               <button
                 type="button"
                 onClick={() =>
                   exportToCsv(
-                    'hive-clients-report.csv',
+                    'high-fitness-members.csv',
                     clients.map((c) => ({
+                      memberCode: c.memberCode,
                       fullName: c.fullName,
                       mobile: c.mobile,
                       email: c.email,
+                      plan: c.currentPlanName || '',
+                      expiryDate: c.membershipExpiryDate || '',
                       membershipStatus: c.membershipStatus,
-                      weightKg: c.weightKg,
-                      heightCm: c.heightCm,
-                      assignedTrainer: c.assignedTrainerName || '',
+                      agreementAccepted: c.agreementAccepted,
+                      acceptedVersion: c.acceptedAgreementVersion || '',
+                      entryAccessActive: c.entryAccessActive,
                     })),
                   )
                 }
                 className="min-h-[42px] px-4 py-2 rounded-xl bg-[#171921] border border-[#272932] text-xs font-semibold text-[#F4F5F7] flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>Export Clients CSV</span>
+                <span>Members CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  exportToCsv(
+                    'high-fitness-agreement-acceptances.csv',
+                    acceptances.map((a) => ({
+                      acceptanceId: a.acceptanceId,
+                      memberCode: a.memberCode,
+                      memberFullName: a.memberFullName,
+                      mobileNumber: a.mobileNumber,
+                      membershipPlan: a.membershipPlan,
+                      agreementVersion: a.agreementVersion,
+                      acceptanceDateIST: a.acceptanceDateIST,
+                      acceptanceTimeIST: a.acceptanceTimeIST,
+                      timeZone: a.timeZone,
+                      serverTimestampUtc: a.serverTimestampUtc,
+                      digitalSignature: a.digitalSignature,
+                      ipAddress: a.ipAddress,
+                    })),
+                  )
+                }
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#171921] border border-[#272932] text-xs font-semibold text-[#F4F5F7] flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Agreement Acceptances CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  exportToCsv(
+                    'high-fitness-audit-logs.csv',
+                    auditLogs.map((l) => ({
+                      logId: l.logId,
+                      dateKey: l.dateKey,
+                      timeIST: l.timeIST,
+                      action: l.action,
+                      actorRole: l.actorRole,
+                      targetName: l.targetName,
+                      method: l.method || '',
+                      outcome: l.outcome,
+                      reason: l.reason || '',
+                    })),
+                  )
+                }
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#171921] border border-[#272932] text-xs font-semibold text-[#F4F5F7] flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Audit Logs CSV</span>
               </button>
             </div>
           </div>
@@ -1807,13 +2722,13 @@ export function AdminDashboard({
               </div>
             </div>
             <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-4">
-              <div className="text-xs text-[#8D95A3]">Staff &amp; Trainer Shifts</div>
-              <div className="font-mono tabular-nums text-xl font-bold text-[#F4F5F7] mt-1">
-                {staffAtt.length + trainerAtt.length}
+              <div className="text-xs text-[#8D95A3]">Accepted Agreements</div>
+              <div className="font-mono tabular-nums text-xl font-bold text-[#86EFAC] mt-1">
+                {acceptances.length}
               </div>
             </div>
             <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-4">
-              <div className="text-xs text-[#8D95A3]">Progress Checkpoints</div>
+              <div className="text-xs text-[#8D95A3]">Progress Logs</div>
               <div className="font-mono tabular-nums text-xl font-bold text-[#F4F5F7] mt-1">
                 {progressLogs.length}
               </div>
@@ -1830,8 +2745,75 @@ export function AdminDashboard({
             className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-4"
           >
             <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
-              Application Settings
+              Application Settings, OTP Policy &amp; Branding
             </h3>
+
+            <div className="bg-[#070709] border border-[#22242D] rounded-xl p-4 space-y-3">
+              <div className="flex items-center gap-4">
+                <img
+                  src={resolveBrandLogoUrl(settings.logoUrl)}
+                  alt="Club Logo Preview"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    if (e.currentTarget.src !== window.location.origin + HIVE_LOGO_URL) {
+                      e.currentTarget.src = HIVE_LOGO_URL;
+                    }
+                  }}
+                  className="w-24 h-16 rounded-xl object-contain bg-[#070709] border border-[#D4AF37]/40 p-0.5 shrink-0"
+                />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="text-xs font-semibold text-[#F4F5F7]">Club Logo</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#171921] border border-[#D4AF37]/40 text-xs font-medium text-[#E6C667] flex items-center gap-1.5 cursor-pointer hover:bg-[#1E212B]">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingLogo ? 'Uploading...' : 'Upload Logo File'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={uploadingLogo}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            handleLogoUpload(file);
+                          }
+                          e.target.value = '';
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                    {settings.logoUrl && (
+                      <button
+                        type="button"
+                        onClick={handleResetDefaultLogo}
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#13151C] border border-[#272932] text-xs font-medium text-[#C0C5CE] hover:text-[#F4F5F7] cursor-pointer flex items-center gap-1"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Reset Default</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] text-[#8D95A3]">
+                  Or paste direct Logo Image URL (PNG / JPG / SVG / WebP)
+                </span>
+                <input
+                  type="url"
+                  maxLength={600}
+                  value={settings.logoUrl || ''}
+                  onChange={(e) => setSettings({ ...settings, logoUrl: e.target.value })}
+                  placeholder="https://example.com/your-club-logo.png"
+                  className="w-full min-h-[42px] bg-[#0F1014] border border-[#272932] rounded-xl px-3 py-2 text-xs text-[#F4F5F7]"
+                />
+              </label>
+
+              {logoStatus && (
+                <p className="text-xs text-[#E6C667] leading-relaxed">{logoStatus}</p>
+              )}
+            </div>
+
             <label className="block space-y-1">
               <span className="text-xs text-[#C0C5CE]">Club Brand Name</span>
               <input
@@ -1842,9 +2824,10 @@ export function AdminDashboard({
                 className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
               />
             </label>
+
             <div className="grid grid-cols-2 gap-3">
               <label className="block space-y-1">
-                <span className="text-xs text-[#C0C5CE]">HIVE App Discount (%)</span>
+                <span className="text-xs text-[#C0C5CE]">App Promo Discount (%)</span>
                 <input
                   type="number"
                   min={0}
@@ -1866,7 +2849,34 @@ export function AdminDashboard({
                   className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm font-mono text-[#F4F5F7]"
                 />
               </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-[#C0C5CE]">OTP Expiry (Minutes)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={settings.otpExpiryMinutes}
+                  onChange={(e) =>
+                    setSettings({ ...settings, otpExpiryMinutes: Number(e.target.value) })
+                  }
+                  className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm font-mono tabular-nums text-[#F4F5F7]"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-[#C0C5CE]">OTP Max Attempts</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={settings.otpMaxAttempts}
+                  onChange={(e) =>
+                    setSettings({ ...settings, otpMaxAttempts: Number(e.target.value) })
+                  }
+                  className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm font-mono tabular-nums text-[#F4F5F7]"
+                />
+              </label>
             </div>
+
             <label className="block space-y-1">
               <span className="text-xs text-[#C0C5CE]">Expiry Reminder Window (Days)</span>
               <input
@@ -1880,6 +2890,19 @@ export function AdminDashboard({
                 className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm font-mono tabular-nums text-[#F4F5F7]"
               />
             </label>
+
+            <label className="flex items-center gap-2.5 text-xs text-[#C0C5CE] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.allowClientSelfRegistration}
+                onChange={(e) =>
+                  setSettings({ ...settings, allowClientSelfRegistration: e.target.checked })
+                }
+                className="w-4 h-4 accent-[#D4AF37]"
+              />
+              <span>Allow Member self-registration in Member Login portal</span>
+            </label>
+
             <button
               type="submit"
               className="w-full min-h-[44px] rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
@@ -1900,13 +2923,14 @@ export function AdminDashboard({
               <select
                 value={notifRole}
                 onChange={(e) =>
-                  setNotifRole(e.target.value as 'all' | 'client' | 'staff')
+                  setNotifRole(e.target.value as 'all' | 'client' | 'staff' | 'trainer')
                 }
                 className="min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
               >
                 <option value="all">All Users</option>
-                <option value="client">Clients</option>
-                <option value="staff">Staff</option>
+                <option value="client">Members</option>
+                <option value="staff">Reception Staff</option>
+                <option value="trainer">Trainers</option>
               </select>
               <select
                 value={notifCategory}
@@ -1917,6 +2941,7 @@ export function AdminDashboard({
                 <option value="expiry">Membership Expiry</option>
                 <option value="renewal">Renewal Offer</option>
                 <option value="payment_pending">Pending Payment</option>
+                <option value="agreement">Agreement Update</option>
               </select>
             </div>
             <input
@@ -1928,7 +2953,7 @@ export function AdminDashboard({
               className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
             />
             <textarea
-              rows={3}
+              rows={4}
               required
               value={notifMsg}
               onChange={(e) => setNotifMsg(e.target.value)}
@@ -1945,7 +2970,32 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* Modals */}
+      {/* MODALS */}
+      {wizardOpen && (
+        <MemberActivationWizard
+          currentUserId={userProfile.uid}
+          currentUserRole="admin"
+          plans={plans.filter((p) => p.isActive)}
+          trainers={trainers}
+          settings={settings}
+          existingClient={wizardClient}
+          existingPlanName={wizardClient?.currentPlanName}
+          existingStartDate={wizardClient?.membershipStartDate}
+          existingExpiryDate={wizardClient?.membershipExpiryDate}
+          existingPaymentCompleted={wizardClient?.paymentStatus === 'completed'}
+          startAtStep={wizardStep}
+          onClose={() => {
+            setWizardOpen(false);
+            setWizardClient(null);
+          }}
+          onCompleted={loadAll}
+          onOpenIdCard={(card, client) => {
+            setWizardOpen(false);
+            setViewingCard({ card, client });
+          }}
+        />
+      )}
+
       {clientModalOpen && (
         <ClientRegistrationModal
           currentUserId={userProfile.uid}
@@ -1961,6 +3011,8 @@ export function AdminDashboard({
       {qrModalOpen && (
         <QrScannerModal
           verifiedByUid={userProfile.uid}
+          verifiedByName={userProfile.displayName}
+          verifiedByRole="admin"
           clients={clients}
           onClose={() => setQrModalOpen(false)}
           onRecorded={loadAll}
@@ -1984,7 +3036,30 @@ export function AdminDashboard({
         <ReceiptModal
           payment={receiptPayment}
           currencyCode={settings.currencyCode}
+          logoUrl={settings.logoUrl}
+          gymName={settings.gymName}
           onClose={() => setReceiptPayment(null)}
+        />
+      )}
+
+      {viewingAcceptance && (
+        <AgreementViewerModal
+          record={viewingAcceptance}
+          onClose={() => setViewingAcceptance(null)}
+        />
+      )}
+
+      {viewingCard && (
+        <PhysicalIdCardModal
+          card={viewingCard.card}
+          client={viewingCard.client}
+          gymName={settings.gymName}
+          logoUrl={settings.logoUrl}
+          actorUid={userProfile.uid}
+          actorRole="admin"
+          canManageCards={true}
+          onClose={() => setViewingCard(null)}
+          onUpdated={loadAll}
         />
       )}
     </AppShell>

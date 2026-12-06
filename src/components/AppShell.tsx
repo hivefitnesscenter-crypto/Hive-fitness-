@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Bell, LogOut, Menu, X, Check } from 'lucide-react';
-import { type NotificationItem, type UserProfile } from '../types/hive';
-import { HIVE_LOGO_URL } from './SplashScreen';
+import { type NotificationItem, type UserProfile, type UserRole } from '../types/hive';
+import { HIVE_LOGO_URL, resolveBrandLogoUrl } from './SplashScreen';
 
 export interface NavTab {
   id: string;
@@ -17,8 +17,17 @@ interface AppShellProps {
   notifications: NotificationItem[];
   onMarkNotificationRead: (id: string) => void;
   onSignOut: () => void;
+  logoUrl?: string;
+  gymName?: string;
   children: React.ReactNode;
 }
+
+const ROLE_WORKSPACE_LABELS: Record<UserRole, string> = {
+  admin: 'Admin Executive',
+  staff: 'Reception Desk',
+  trainer: 'Coaching Staff',
+  client: 'Member Portal',
+};
 
 export function AppShell({
   userProfile,
@@ -28,6 +37,8 @@ export function AppShell({
   notifications,
   onMarkNotificationRead,
   onSignOut,
+  logoUrl,
+  gymName,
   children,
 }: AppShellProps) {
   const [notifOpen, setNotifOpen] = useState(false);
@@ -37,6 +48,8 @@ export function AppShell({
   const mobilePrimaryTabs = tabs.slice(0, 4);
   const mobileOverflowTabs = tabs.slice(4);
   const currentTabLabel = tabs.find((t) => t.id === activeTab)?.label || 'Dashboard';
+  const activeLogo = resolveBrandLogoUrl(logoUrl);
+  const displayName = gymName?.trim() || 'HIGH FITNESS';
 
   return (
     <div className="min-h-screen bg-[#070709] text-[#F4F5F7] flex flex-col lg:flex-row">
@@ -44,17 +57,28 @@ export function AppShell({
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 bg-[#0B0C10] border-r border-[#1E2028] sticky top-0 h-screen">
         <div className="px-5 py-5 border-b border-[#1E2028] flex items-center gap-3">
           <img
-            src={HIVE_LOGO_URL}
-            alt="HIVE FITNESS"
+            src={activeLogo}
+            alt={displayName}
             referrerPolicy="no-referrer"
-            className="w-9 h-9 rounded-lg object-cover border border-[#D4AF37]/40 shrink-0"
+            onError={(e) => {
+              if (e.currentTarget.src !== window.location.origin + HIVE_LOGO_URL) {
+                e.currentTarget.src = HIVE_LOGO_URL;
+              }
+            }}
+            className="w-14 h-10 rounded-lg object-contain bg-[#070709] border border-[#D4AF37]/40 p-0.5 shrink-0"
           />
           <div className="min-w-0">
-            <div className="font-display text-base font-bold tracking-tight whitespace-nowrap">
-              HIVE <span className="text-[#D4AF37]">FITNESS</span>
+            <div className="font-display text-base font-bold tracking-tight whitespace-nowrap truncate">
+              {displayName === 'HIGH FITNESS' ? (
+                <>
+                  HIGH <span className="text-[#D4AF37]">FITNESS</span>
+                </>
+              ) : (
+                displayName
+              )}
             </div>
-            <div className="text-[11px] text-[#A0A7B4] capitalize truncate">
-              {userProfile.role} Workspace
+            <div className="text-[11px] text-[#A0A7B4] truncate">
+              {ROLE_WORKSPACE_LABELS[userProfile.role]}
             </div>
           </div>
         </div>
@@ -103,10 +127,15 @@ export function AppShell({
         <header className="sticky top-0 z-30 h-14 bg-[#070709]/90 backdrop-blur-md border-b border-[#1E2028] px-4 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <img
-              src={HIVE_LOGO_URL}
-              alt="HIVE FITNESS"
+              src={activeLogo}
+              alt={displayName}
               referrerPolicy="no-referrer"
-              className="w-8 h-8 rounded-lg object-cover border border-[#D4AF37]/40 lg:hidden shrink-0"
+              onError={(e) => {
+                if (e.currentTarget.src !== window.location.origin + HIVE_LOGO_URL) {
+                  e.currentTarget.src = HIVE_LOGO_URL;
+                }
+              }}
+              className="w-12 h-8 rounded-lg object-contain bg-[#070709] border border-[#D4AF37]/40 p-0.5 lg:hidden shrink-0"
             />
             <div className="min-w-0">
               <h2 className="font-display text-base lg:text-lg font-semibold text-[#F4F5F7] truncate">
@@ -147,7 +176,7 @@ export function AppShell({
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Navigation Bar (<= 15% height, >= 44px touch hitboxes) */}
+      {/* Mobile Fixed Bottom Navigation Bar */}
       <nav
         aria-label="Mobile Navigation"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0B0C10]/95 backdrop-blur-md border-t border-[#1E2028] h-16 px-2 flex items-center justify-around"

@@ -1,14 +1,25 @@
 import { X, Printer } from 'lucide-react';
 import { type PaymentRecord } from '../../types/hive';
-import { HIVE_LOGO_URL } from '../SplashScreen';
+import { HIVE_LOGO_URL, resolveBrandLogoUrl } from '../SplashScreen';
 
 interface ReceiptModalProps {
   payment: PaymentRecord;
   currencyCode: string;
+  logoUrl?: string;
+  gymName?: string;
   onClose: () => void;
 }
 
-export function ReceiptModal({ payment, currencyCode, onClose }: ReceiptModalProps) {
+export function ReceiptModal({
+  payment,
+  currencyCode,
+  logoUrl,
+  gymName,
+  onClose,
+}: ReceiptModalProps) {
+  const activeLogo = resolveBrandLogoUrl(logoUrl);
+  const displayName = gymName?.trim() || 'HIGH FITNESS';
+
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-[#0F1014] border border-[#272932] rounded-2xl overflow-hidden">
@@ -29,13 +40,18 @@ export function ReceiptModal({ payment, currencyCode, onClose }: ReceiptModalPro
           <div className="flex items-center justify-between border-b border-[#1E2028] pb-4">
             <div className="flex items-center gap-3">
               <img
-                src={HIVE_LOGO_URL}
-                alt="HIVE FITNESS"
+                src={activeLogo}
+                alt={displayName}
                 referrerPolicy="no-referrer"
-                className="w-10 h-10 rounded-lg object-cover border border-[#D4AF37]/40"
+                onError={(e) => {
+                  if (e.currentTarget.src !== window.location.origin + HIVE_LOGO_URL) {
+                    e.currentTarget.src = HIVE_LOGO_URL;
+                  }
+                }}
+                className="w-14 h-10 rounded-lg object-contain bg-[#070709] border border-[#D4AF37]/40 p-0.5 shrink-0"
               />
               <div>
-                <div className="font-display font-bold text-[#F4F5F7]">HIVE FITNESS</div>
+                <div className="font-display font-bold text-[#F4F5F7]">{displayName}</div>
                 <div className="text-xs font-mono text-[#E6C667]">{payment.receiptNumber}</div>
               </div>
             </div>
@@ -48,7 +64,9 @@ export function ReceiptModal({ payment, currencyCode, onClose }: ReceiptModalPro
           <div className="space-y-2.5 text-xs">
             <div className="flex justify-between">
               <span className="text-[#8D95A3]">Member</span>
-              <span className="font-medium text-[#F4F5F7]">{payment.clientName}</span>
+              <span className="font-medium text-[#F4F5F7]">
+                {payment.clientName} {payment.memberCode ? `(${payment.memberCode})` : ''}
+              </span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#8D95A3]">Payment Method</span>
@@ -60,6 +78,12 @@ export function ReceiptModal({ payment, currencyCode, onClose }: ReceiptModalPro
               <span className="text-[#8D95A3]">Status</span>
               <span className="uppercase font-semibold text-[#E6C667]">{payment.status}</span>
             </div>
+            {payment.transactionRef && (
+              <div className="flex justify-between">
+                <span className="text-[#8D95A3]">Transaction Ref</span>
+                <span className="font-mono text-[#C0C5CE]">{payment.transactionRef}</span>
+              </div>
+            )}
             {payment.razorpayPaymentId && (
               <div className="flex justify-between">
                 <span className="text-[#8D95A3]">Razorpay ID</span>
@@ -77,7 +101,7 @@ export function ReceiptModal({ payment, currencyCode, onClose }: ReceiptModalPro
             </div>
             <div className="flex justify-between">
               <span className="text-[#8D95A3]">
-                HIVE App Discount ({payment.discountPercent}%)
+                HIGH FITNESS Discount ({payment.discountPercent}%)
               </span>
               <span className="font-mono tabular-nums text-[#86EFAC]">
                 -{currencyCode} {payment.discountAmount.toFixed(2)}

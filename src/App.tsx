@@ -7,19 +7,22 @@ import { SplashScreen } from './components/SplashScreen';
 import { AdminDashboard } from './components/dashboards/AdminDashboard';
 import { ClientDashboard } from './components/dashboards/ClientDashboard';
 import { StaffDashboard } from './components/dashboards/StaffDashboard';
+import { TrainerDashboard } from './components/dashboards/TrainerDashboard';
 import { auth, testConnection } from './lib/firebase';
 import {
   fetchNotifications,
+  fetchPublicBranding,
   markNotificationRead,
+  readCachedBranding,
   resolveOrProvisionUser,
   restoreVerifiedUserSession,
+  type BrandConfig,
 } from './lib/hiveService';
-import { type NotificationItem, type UserProfile, type UserRole } from './types/hive';
+import { type AppSettings, type NotificationItem, type UserProfile, type UserRole } from './types/hive';
 
 type ParsedRoute =
   | { kind: 'home' }
   | { kind: 'portal'; role: UserRole; section: 'login' | 'dashboard' }
-  | { kind: 'forbidden_trainer' }
   | { kind: 'unknown' };
 
 function parseAppRoute(pathname: string): ParsedRoute {
@@ -31,31 +34,35 @@ function parseAppRoute(pathname: string): ParsedRoute {
   if (clean.startsWith('/admin/')) {
     return { kind: 'portal', role: 'admin', section: 'dashboard' };
   }
-  if (clean === '/client' || clean === '/client/login') {
-    return { kind: 'portal', role: 'client', section: 'login' };
-  }
-  if (clean.startsWith('/client/')) {
-    return { kind: 'portal', role: 'client', section: 'dashboard' };
-  }
   if (clean === '/staff' || clean === '/staff/login') {
     return { kind: 'portal', role: 'staff', section: 'login' };
   }
   if (clean.startsWith('/staff/')) {
     return { kind: 'portal', role: 'staff', section: 'dashboard' };
   }
-  if (clean === '/trainer' || clean.startsWith('/trainer/')) {
-    return { kind: 'forbidden_trainer' };
+  if (clean === '/trainer' || clean === '/trainer/login') {
+    return { kind: 'portal', role: 'trainer', section: 'login' };
+  }
+  if (clean.startsWith('/trainer/')) {
+    return { kind: 'portal', role: 'trainer', section: 'dashboard' };
+  }
+  if (clean === '/client' || clean === '/client/login') {
+    return { kind: 'portal', role: 'client', section: 'login' };
+  }
+  if (clean.startsWith('/client/')) {
+    return { kind: 'portal', role: 'client', section: 'dashboard' };
   }
   return { kind: 'unknown' };
 }
 
 const ROLE_LABELS: Record<UserRole, string> = {
   admin: 'Admin',
-  client: 'Client',
-  staff: 'Staff',
+  staff: 'Reception Staff',
+  trainer: 'Trainer',
+  client: 'Member',
 };
 
-function HiveAppInner() {
+function HighFitnessAppInner() {
   const [showSplash, setShowSplash] = useState(true);
   const [currentPath, setCurrentPath] = useState<string>(() => window.location.pathname || '/');
   const initialRoute = parseAppRoute(window.location.pathname || '/');
@@ -63,19 +70,15 @@ function HiveAppInner() {
   const [selectedPortalRole, setSelectedPortalRole] = useState<UserRole | null>(
     initialRoute.kind === 'portal' ? initialRoute.role : null,
   );
-  // Tracks active explicit login attempt from AuthPortal so onAuthStateChanged & onAuthenticated stay strictly synchronized
   const activeLoginRoleRef = useRef<UserRole | null>(null);
   const syncInFlightRef = useRef<string | null>(null);
 
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
-  const [authError, setAuthError] = useState<string | null>(() =>
-    initialRoute.kind === 'forbidden_trainer'
-      ? 'Trainer login does not exist. Select Admin Login, Client Login, or Staff Login.'
-      : null,
-  );
+  const [authError, setAuthError] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [branding, setBranding] = useState<BrandConfig>(() => readCachedBranding());
 
   const navigateUrl = useCallback((nextPath: string, replace = false) => {
     if (window.location.pathname !== nextPath) {
@@ -105,7 +108,8 @@ function HiveAppInner() {
 
   useEffect(() => {
     testConnection();
-    const timer = setTimeout(() => setShowSplash(false), 1200);
+    fetchPublicBranding().then(setBranding).catch(() => {});
+    const timer = setTimeout(() => setShowSplash(false), 1100);
     return () => clearTimeout(timer);
   }, []);
 
@@ -123,7 +127,7 @@ function HiveAppInner() {
           return;
         }
         if (!user.emailVerified) {
-          setAuthError('Please verify your email address before accessing HIVE FITNESS.');
+          setAuthError('Please verify your email address before accessing HIGH FITNESS.');
           setUserProfile(null);
           await signOut(auth);
           return;
@@ -154,7 +158,6 @@ function HiveAppInner() {
           return;
         }
 
-        // Restoring an already-signed-in browser session on page reload
         const restored = await restoreVerifiedUserSession(user.uid);
         if (restored.error || !restored.profile) {
           setAuthError(restored.error || null);
@@ -239,13 +242,19 @@ function HiveAppInner() {
   }
 
   if (showSplash) {
-    return <SplashScreen onContinue={() => setShowSplash(false)} />;
+    return (
+      <SplashScreen
+        logoUrl={branding.logoUrl}
+        gymName={branding.gymName}
+        onContinue={() => setShowSplash(false)}
+      />
+    );
   }
 
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[#070709] text-[#C0C5CE] flex items-center justify-center text-sm">
-        Initializing HIVE FITNESS...
+        Initializing HIGH FITNESS...
       </div>
     );
   }
@@ -261,14 +270,13 @@ function HiveAppInner() {
         onClearError={() => setAuthError(null)}
         onBeginLogin={handleBeginLogin}
         onAuthenticated={handleAuthenticated}
+        logoUrl={branding.logoUrl}
+        gymName={branding.gymName}
       />
     );
   }
 
-  // Strict URL route guard: never automatically redirect to another role's dashboard;
-  // display explicit 403 Access Denied when manual URL does not match authenticated role.
   const isUnauthorizedManualUrl =
-    parsedRoute.kind === 'forbidden_trainer' ||
     parsedRoute.kind === 'unknown' ||
     (parsedRoute.kind === 'portal' && parsedRoute.role !== userProfile.role);
 
@@ -321,6 +329,9 @@ function HiveAppInner() {
         notifications={notifications}
         onMarkNotificationRead={handleMarkRead}
         onRefreshNotifications={handleRefreshNotifications}
+        onBrandingUpdated={(nextSettings: AppSettings) =>
+          setBranding({ gymName: nextSettings.gymName, logoUrl: nextSettings.logoUrl })
+        }
         onSignOut={handleSignOut}
       />
     );
@@ -329,6 +340,17 @@ function HiveAppInner() {
   if (userProfile.role === 'staff') {
     return (
       <StaffDashboard
+        userProfile={userProfile}
+        notifications={notifications}
+        onMarkNotificationRead={handleMarkRead}
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
+  if (userProfile.role === 'trainer') {
+    return (
+      <TrainerDashboard
         userProfile={userProfile}
         notifications={notifications}
         onMarkNotificationRead={handleMarkRead}
@@ -350,7 +372,7 @@ function HiveAppInner() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <HiveAppInner />
+      <HighFitnessAppInner />
     </ErrorBoundary>
   );
 }

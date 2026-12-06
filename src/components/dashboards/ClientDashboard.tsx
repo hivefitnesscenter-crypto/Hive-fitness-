@@ -13,13 +13,18 @@ import {
   Activity,
   CreditCard,
   Dumbbell,
+  FileCheck2,
+  IdCard,
+  Lock,
   QrCode,
+  ShieldAlert,
   TrendingUp,
   User,
 } from 'lucide-react';
 import { apiSignQr } from '../../lib/api';
 import {
   calculateBmi,
+  fetchAgreementAcceptances,
   fetchAppSettings,
   fetchAttendanceRecords,
   fetchClients,
@@ -28,6 +33,7 @@ import {
   fetchMembershipPlans,
   fetchMemberships,
   fetchPayments,
+  fetchPhysicalIdCards,
   fetchWorkoutPlans,
   fetchWorkoutVideos,
   makeId,
@@ -36,6 +42,7 @@ import {
   uploadMediaFile,
 } from '../../lib/hiveService';
 import {
+  type AgreementAcceptanceRecord,
   type AppSettings,
   type AttendanceRecord,
   type ClientMembership,
@@ -45,13 +52,16 @@ import {
   type MembershipPlan,
   type NotificationItem,
   type PaymentRecord,
+  type PhysicalIdCard,
   type UserProfile,
   type WorkoutPlan,
   type WorkoutVideo,
 } from '../../types/hive';
 import { AppShell, type NavTab } from '../AppShell';
+import { AgreementViewerModal } from '../modules/AgreementViewerModal';
 import { ClientRegistrationModal } from '../modules/ClientRegistrationModal';
-import { PaymentCheckoutModal } from '../modules/PaymentCheckoutModal';
+import { MemberActivationWizard } from '../modules/MemberActivationWizard';
+import { PhysicalIdCardModal } from '../modules/PhysicalIdCardModal';
 import { ReceiptModal } from '../modules/ReceiptModal';
 import { WORKOUT_STRENGTH_URL } from '../SplashScreen';
 
@@ -63,7 +73,8 @@ interface ClientDashboardProps {
 }
 
 const CLIENT_TABS: NavTab[] = [
-  { id: 'home', label: 'QR & Pass', icon: QrCode },
+  { id: 'home', label: 'Entry Pass', icon: QrCode },
+  { id: 'agreement', label: 'Agreement', icon: FileCheck2 },
   { id: 'workouts', label: 'Workouts', icon: Dumbbell },
   { id: 'progress', label: 'Progress', icon: TrendingUp },
   { id: 'activity', label: 'Billing & Logs', icon: CreditCard },
@@ -80,10 +91,13 @@ export function ClientDashboard({
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState<AppSettings>({
     settingId: 'global',
-    gymName: 'HIVE FITNESS',
+    gymName: 'HIGH FITNESS',
     hiveAppDiscountPercent: 10,
     currencyCode: 'INR',
     expiryReminderDays: 7,
+    otpExpiryMinutes: 5,
+    otpMaxAttempts: 3,
+    activeAgreementVersion: 'HF-MA-V1.0',
     allowClientSelfRegistration: true,
     updatedBy: 'system',
   });
@@ -94,13 +108,18 @@ export function ClientDashboard({
   const [memberships, setMemberships] = useState<ClientMembership[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [acceptances, setAcceptances] = useState<AgreementAcceptanceRecord[]>([]);
+  const [idCards, setIdCards] = useState<PhysicalIdCard[]>([]);
   const [workouts, setWorkouts] = useState<WorkoutPlan[]>([]);
   const [videos, setVideos] = useState<WorkoutVideo[]>([]);
   const [progressLogs, setProgressLogs] = useState<FitnessProgress[]>([]);
 
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
-  const [renewOpen, setRenewOpen] = useState(false);
   const [receiptPayment, setReceiptPayment] = useState<PaymentRecord | null>(null);
+  const [viewingAcceptance, setViewingAcceptance] = useState<AgreementAcceptanceRecord | null>(null);
+  const [viewingCard, setViewingCard] = useState<PhysicalIdCard | null>(null);
 
   // Progress logger form
   const [weightInput, setWeightInput] = useState('');
@@ -114,21 +133,37 @@ export function ClientDashboard({
   const [notesInput, setNotesInput] = useState('');
   const [savingProg, setSavingProg] = useState(false);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const loadData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const [sData, cList, pList, mList, payList, attList, wpList, vidList, progList] =
-        await Promise.all([
-          fetchAppSettings(),
-          fetchClients({ role: 'client', uid: userProfile.uid, email: userProfile.email }),
-          fetchMembershipPlans(false),
-          fetchMemberships('client', userProfile.uid),
-          fetchPayments('client', userProfile.uid),
-          fetchAttendanceRecords('client', userProfile.uid),
-          fetchWorkoutPlans({ role: 'client', uid: userProfile.uid, email: userProfile.email }),
-          fetchWorkoutVideos('client', userProfile.uid),
-          fetchFitnessProgress({ role: 'client', uid: userProfile.uid, email: userProfile.email }),
-        ]);
+      const [
+        sData,
+        cList,
+        pList,
+        mList,
+        payList,
+        attList,
+        accList,
+        cardList,
+        wpList,
+        vidList,
+        progList,
+      ] = await Promise.all([
+        fetchAppSettings().catch(() => settings),
+        fetchClients({ role: 'client', uid: userProfile.uid, email: userProfile.email }),
+        fetchMembershipPlans(false).catch(() => []),
+        fetchMemberships('client', userProfile.uid).catch(() => []),
+        fetchPayments('client', userProfile.uid).catch(() => []),
+        fetchAttendanceRecords('client', userProfile.uid).catch(() => []),
+        fetchAgreementAcceptances('client', userProfile.uid).catch(() => []),
+        fetchPhysicalIdCards('client', userProfile.uid).catch(() => []),
+        fetchWorkoutPlans({ role: 'client', uid: userProfile.uid, email: userProfile.email }).catch(() => []),
+        fetchWorkoutVideos('client', userProfile.uid).catch(() => []),
+        fetchFitnessProgress({ role: 'client', uid: userProfile.uid, email: userProfile.email }).catch(() => []),
+      ]);
 
       setSettings(sData);
       const profile = cList[0] || null;
@@ -137,6 +172,8 @@ export function ClientDashboard({
       setMemberships(mList);
       setPayments(payList);
       setAttendance(attList);
+      setAcceptances(accList);
+      setIdCards(cardList);
       setWorkouts(wpList);
       setVideos(vidList);
       setProgressLogs(progList.sort((a, b) => a.dateKey.localeCompare(b.dateKey)));
@@ -145,12 +182,18 @@ export function ClientDashboard({
         setWeightInput(String(profile.weightKg));
         const med = await fetchMedicalRecord(profile.clientId).catch(() => null);
         setMedicalRecord(med);
-        apiSignQr(profile.clientId, profile.qrCodeToken)
-          .then((res) => setSignedQrValue(res.signedPayload))
-          .catch(() =>
-            setSignedQrValue(`HIVE-TOKEN:${profile.clientId}:${profile.qrCodeToken}`),
-          );
+        if (profile.agreementAccepted && profile.qrActive && profile.entryAccessActive) {
+          apiSignQr(profile.clientId, profile.qrCodeToken)
+            .then((res) => setSignedQrValue(res.signedPayload))
+            .catch(() =>
+              setSignedQrValue(`HF-TOKEN:${profile.clientId}:${profile.qrCodeToken}`),
+            );
+        } else {
+          setSignedQrValue('');
+        }
       }
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load member profile.');
     } finally {
       setLoading(false);
     }
@@ -161,9 +204,26 @@ export function ClientDashboard({
   }, [loadData]);
 
   const activeMembership = memberships.find((m) => m.status === 'active') || memberships[0];
+  const activeIdCard = idCards.find((c) => c.status === 'active') || idCards[0];
+  const latestAcceptance = acceptances[0];
   const latestProgress = progressLogs[progressLogs.length - 1];
   const currentWeight = latestProgress?.weightKg || clientProfile?.weightKg || 0;
   const currentBmi = clientProfile ? calculateBmi(currentWeight, clientProfile.heightCm) : 0;
+
+  const needsReacceptance =
+    Boolean(clientProfile?.agreementAccepted) &&
+    Boolean(settings.activeAgreementVersion) &&
+    Boolean(clientProfile?.acceptedAgreementVersion) &&
+    clientProfile?.acceptedAgreementVersion !== settings.activeAgreementVersion;
+
+  const isPassUnlocked = Boolean(
+    clientProfile &&
+      clientProfile.agreementAccepted &&
+      clientProfile.entryAccessActive &&
+      clientProfile.qrActive &&
+      clientProfile.membershipStatus === 'active' &&
+      !needsReacceptance,
+  );
 
   async function handleSaveProgress(e: React.FormEvent) {
     e.preventDefault();
@@ -213,102 +273,236 @@ export function ClientDashboard({
       notifications={notifications}
       onMarkNotificationRead={onMarkNotificationRead}
       onSignOut={onSignOut}
+      logoUrl={settings.logoUrl}
+      gymName={settings.gymName}
     >
-      {/* Onboarding Prompt if Client Profile not yet created */}
-      {!loading && !clientProfile ? (
+      {loadError && (
+        <div className="mb-4 text-xs text-[#FCA5A5] bg-[#2B1215] border border-[#7F1D1D] rounded-xl px-4 py-3">
+          {loadError}
+        </div>
+      )}
+      {!loading && !clientProfile && !loadError ? (
         <div className="bg-[#0F1014] border border-[#D4AF37]/30 rounded-2xl p-8 max-w-xl mx-auto text-center space-y-4">
           <h1 className="font-display text-2xl font-bold text-[#F4F5F7]">
-            Complete Your HIVE FITNESS Profile
+            Join HIGH FITNESS
           </h1>
           <p className="text-sm text-[#C0C5CE]">
-            Set up your personal details, emergency contact, fitness goals, and health screening to unlock your digital QR attendance card and membership plans.
+            Complete your Member Registration, select Monthly / Quarterly / Half-Yearly membership, confirm payment, and accept the HIGH FITNESS Membership Agreement to activate your Member ID, QR Code, Mobile Verification, and Physical ID Card.
           </p>
           <button
             type="button"
-            onClick={() => setProfileModalOpen(true)}
+            onClick={() => {
+              setWizardStep(1);
+              setWizardOpen(true);
+            }}
             className="min-h-[48px] px-6 py-3 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] font-semibold text-sm cursor-pointer"
           >
-            Complete Registration
+            Start Member Activation
           </button>
         </div>
       ) : (
         <>
-          {/* HOME: QR ATTENDANCE CARD & MEMBERSHIP SUMMARY */}
+          {/* ENTRY PASS & SUMMARY */}
           {activeTab === 'home' && clientProfile && (
-            <div className="grid lg:grid-cols-12 gap-6">
-              {/* Signed Digital QR Pass */}
-              <div className="lg:col-span-5 bg-[#0F1014] border border-[#D4AF37]/30 rounded-2xl p-6 flex flex-col items-center text-center space-y-4">
-                <div>
-                  <div className="text-xs uppercase tracking-widest text-[#D4AF37] font-semibold">
-                    Member Check-In Pass
-                  </div>
-                  <h2 className="font-display text-xl font-bold text-[#F4F5F7] mt-1">
-                    {clientProfile.fullName}
-                  </h2>
-                  <p className="text-xs text-[#8D95A3]">
-                    Present this QR code at the front desk scanner
-                  </p>
-                </div>
-
-                <div className="p-4 bg-white rounded-2xl shadow-lg">
-                  <QRCodeSVG
-                    value={signedQrValue || `HIVE-TOKEN:${clientProfile.clientId}:${clientProfile.qrCodeToken}`}
-                    size={196}
-                    level="M"
-                  />
-                </div>
-
-                <div className="text-xs font-mono text-[#A0A7B4]">
-                  Status: {(activeMembership?.status || clientProfile.membershipStatus).toUpperCase()}
-                </div>
-              </div>
-
-              {/* Membership & Quick Stats */}
-              <div className="lg:col-span-7 space-y-5">
-                <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs text-[#8D95A3]">Current Membership</div>
-                      <h3 className="font-display text-lg font-bold text-[#F4F5F7]">
-                        {activeMembership ? activeMembership.planName : 'No Active Plan'}
-                      </h3>
-                      {activeMembership && (
-                        <p className="text-xs font-mono tabular-nums text-[#C0C5CE] mt-0.5">
-                          Valid {activeMembership.startDate} to {activeMembership.endDate}
-                        </p>
-                      )}
+            <div className="space-y-5">
+              {/* Pending Action Alert */}
+              {(!clientProfile.agreementAccepted || needsReacceptance || clientProfile.paymentStatus !== 'completed') && (
+                <div className="bg-[#2B1215] border border-[#7F1D1D] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <ShieldAlert className="w-5 h-5 text-[#FCA5A5] shrink-0 mt-0.5" />
+                    <div className="text-xs text-[#FCA5A5] space-y-1">
+                      <div className="font-bold uppercase tracking-wide">
+                        {needsReacceptance
+                          ? `Agreement Update Required (${settings.activeAgreementVersion})`
+                          : !clientProfile.agreementAccepted
+                            ? 'Agreement Not Accepted · Access Locked'
+                            : 'Payment Confirmation Required'}
+                      </div>
+                      <p className="text-[#F4F5F7]/85">
+                        QR Code, Mobile OTP verification, Physical ID Card, and gym entry are unlocked only after payment confirmation and Digital Membership Agreement acceptance.
+                      </p>
                     </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWizardStep(clientProfile.paymentStatus === 'completed' ? 4 : 2);
+                      setWizardOpen(true);
+                    }}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] text-xs font-semibold cursor-pointer"
+                  >
+                    {clientProfile.paymentStatus === 'completed'
+                      ? 'Review & Accept Agreement'
+                      : 'Select Plan & Pay'}
+                  </button>
+                </div>
+              )}
+
+              <div className="grid lg:grid-cols-12 gap-6">
+                {/* Digital QR Pass */}
+                <div className="lg:col-span-5 bg-[#0F1014] border border-[#D4AF37]/30 rounded-2xl p-6 flex flex-col items-center text-center space-y-4">
+                  <div>
+                    <div className="text-xs uppercase tracking-widest text-[#D4AF37] font-semibold">
+                      HIGH FITNESS Entry Pass
+                    </div>
+                    <h2 className="font-display text-xl font-bold text-[#F4F5F7] mt-1">
+                      {clientProfile.fullName}
+                    </h2>
+                    <div className="font-mono text-xs text-[#E6C667] mt-0.5">
+                      {clientProfile.memberCode || 'Member ID assigned after activation'}
+                    </div>
+                  </div>
+
+                  {isPassUnlocked && signedQrValue ? (
+                    <div className="p-4 bg-white rounded-2xl shadow-lg">
+                      <QRCodeSVG value={signedQrValue} size={190} level="M" />
+                    </div>
+                  ) : (
+                    <div className="w-48 h-48 rounded-2xl bg-[#070709] border border-[#272932] flex flex-col items-center justify-center p-4 space-y-2 text-[#8D95A3]">
+                      <Lock className="w-8 h-8 text-[#FCA5A5]" />
+                      <span className="text-xs leading-relaxed">
+                        QR Pass locked until payment &amp; Membership Agreement acceptance.
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="text-xs font-mono text-[#A0A7B4]">
+                    Entry Access: {isPassUnlocked ? 'ENTRY ALLOWED' : clientProfile.membershipStatus.toUpperCase()}
+                  </div>
+
+                  {activeIdCard && (
                     <button
                       type="button"
-                      onClick={() => setRenewOpen(true)}
-                      className="min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] font-semibold text-xs cursor-pointer"
+                      onClick={() => setViewingCard(activeIdCard)}
+                      className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-[#171921] border border-[#D4AF37]/40 text-xs font-semibold text-[#E6C667] flex items-center justify-center gap-2 cursor-pointer"
                     >
-                      {activeMembership ? 'Renew Plan (10% App Off)' : 'Buy Membership (10% Off)'}
+                      <IdCard className="w-4 h-4" />
+                      <span>View Physical ID Card ({activeIdCard.cardNumber})</span>
                     </button>
-                  </div>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-                  <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-4">
-                    <div className="text-xs text-[#8D95A3]">Current Weight</div>
-                    <div className="font-mono tabular-nums text-xl font-bold text-[#F4F5F7] mt-1">
-                      {currentWeight} kg
+                {/* Membership & Quick Stats */}
+                <div className="lg:col-span-7 space-y-5">
+                  <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs text-[#8D95A3]">Current Membership</div>
+                        <h3 className="font-display text-lg font-bold text-[#F4F5F7]">
+                          {activeMembership?.planName || clientProfile.currentPlanName || 'No Active Plan'}
+                        </h3>
+                        {(activeMembership || clientProfile.membershipExpiryDate) && (
+                          <p className="text-xs font-mono tabular-nums text-[#C0C5CE] mt-0.5">
+                            Valid {activeMembership?.startDate || clientProfile.membershipStartDate} to{' '}
+                            {activeMembership?.endDate || clientProfile.membershipExpiryDate}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWizardStep(2);
+                          setWizardOpen(true);
+                        }}
+                        className="min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] font-semibold text-xs cursor-pointer"
+                      >
+                        {activeMembership ? 'Renew Membership' : 'Select Plan & Pay'}
+                      </button>
                     </div>
                   </div>
-                  <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-4">
-                    <div className="text-xs text-[#8D95A3]">Body Mass Index</div>
-                    <div className="font-mono tabular-nums text-xl font-bold text-[#E6C667] mt-1">
-                      {currentBmi}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+                    <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-4">
+                      <div className="text-xs text-[#8D95A3]">Current Weight</div>
+                      <div className="font-mono tabular-nums text-xl font-bold text-[#F4F5F7] mt-1">
+                        {currentWeight} kg
+                      </div>
                     </div>
-                  </div>
-                  <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-4 col-span-2 sm:col-span-1">
-                    <div className="text-xs text-[#8D95A3]">Gym Visits</div>
-                    <div className="font-mono tabular-nums text-xl font-bold text-[#F4F5F7] mt-1">
-                      {attendance.length}
+                    <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-4">
+                      <div className="text-xs text-[#8D95A3]">Body Mass Index</div>
+                      <div className="font-mono tabular-nums text-xl font-bold text-[#E6C667] mt-1">
+                        {currentBmi}
+                      </div>
+                    </div>
+                    <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-4 col-span-2 sm:col-span-1">
+                      <div className="text-xs text-[#8D95A3]">Gym Visits</div>
+                      <div className="font-mono tabular-nums text-xl font-bold text-[#F4F5F7] mt-1">
+                        {attendance.length}
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* DIGITAL AGREEMENT & RECORDS TAB */}
+          {activeTab === 'agreement' && clientProfile && (
+            <div className="space-y-6">
+              <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h3 className="font-display text-lg font-bold text-[#F4F5F7]">
+                    Digital Membership Agreement Status
+                  </h3>
+                  <p className="text-xs text-[#C0C5CE]">
+                    {clientProfile.agreementAccepted
+                      ? `Accepted Version ${clientProfile.acceptedAgreementVersion || 'HF-MA-V1.0'} · Member ID: ${clientProfile.memberCode}`
+                      : 'You have not accepted the HIGH FITNESS Membership Agreement yet.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(!clientProfile.agreementAccepted || needsReacceptance) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWizardStep(clientProfile.paymentStatus === 'completed' ? 4 : 2);
+                        setWizardOpen(true);
+                      }}
+                      className="min-h-[44px] px-5 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] text-xs font-semibold cursor-pointer"
+                    >
+                      Accept {settings.activeAgreementVersion}
+                    </button>
+                  )}
+                  {latestAcceptance && (
+                    <button
+                      type="button"
+                      onClick={() => setViewingAcceptance(latestAcceptance)}
+                      className="min-h-[44px] px-5 py-2 rounded-xl bg-[#171921] border border-[#D4AF37]/40 text-xs font-semibold text-[#E6C667] cursor-pointer"
+                    >
+                      View &amp; Download Accepted Copy
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {acceptances.length > 0 && (
+                <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-3">
+                  <h4 className="font-display text-sm font-semibold text-[#F4F5F7]">
+                    Immutable Digital Acceptance History
+                  </h4>
+                  <div className="divide-y divide-[#1E2028] text-xs">
+                    {acceptances.map((a) => (
+                      <div key={a.acceptanceId} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <div className="font-semibold text-[#E6C667]">
+                            {a.agreementVersion} · {a.membershipPlan}
+                          </div>
+                          <div className="font-mono text-[#8D95A3]">
+                            Accepted {a.acceptanceDateIST} at {a.acceptanceTimeIST} ({a.timeZone}) · Sig: {a.digitalSignature}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setViewingAcceptance(a)}
+                          className="px-3 py-1.5 rounded-lg bg-[#171921] border border-[#272932] text-[#F4F5F7] cursor-pointer"
+                        >
+                          Open Certificate
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -528,29 +722,6 @@ export function ClientDashboard({
                     </div>
                   )}
                 </div>
-
-                {progressLogs.some((p) => p.photoUrl) && (
-                  <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-3">
-                    <h4 className="font-display text-sm font-semibold text-[#F4F5F7]">
-                      Progress Photos
-                    </h4>
-                    <div className="grid grid-cols-3 gap-3">
-                      {progressLogs
-                        .filter((p) => p.photoUrl)
-                        .map((p) => (
-                          <div key={p.progressId} className="space-y-1">
-                            <img
-                              src={p.photoUrl}
-                              alt={`Progress on ${p.dateKey}`}
-                              referrerPolicy="no-referrer"
-                              className="w-full aspect-square object-cover rounded-xl border border-[#272932]"
-                            />
-                            <div className="text-[11px] font-mono text-[#8D95A3]">{p.dateKey}</div>
-                          </div>
-                        ))}
-                    </div>
-                  </div>
-                )}
               </div>
             </div>
           )}
@@ -589,7 +760,7 @@ export function ClientDashboard({
 
               <div className="bg-[#0F1014] border border-[#1E2028] rounded-2xl p-5 space-y-3">
                 <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
-                  QR Attendance History
+                  Gym Entry History
                 </h3>
                 {attendance.length === 0 ? (
                   <p className="text-xs text-[#8D95A3]">No check-ins recorded yet.</p>
@@ -597,7 +768,9 @@ export function ClientDashboard({
                   <div className="divide-y divide-[#1E2028] text-xs">
                     {attendance.map((a) => (
                       <div key={a.attendanceId} className="py-3 flex justify-between">
-                        <span className="font-mono tabular-nums text-[#F4F5F7]">{a.dateKey}</span>
+                        <span className="font-mono tabular-nums text-[#F4F5F7]">
+                          {a.dateKey} · {(a.checkInMethod || 'qr').replace('_', ' ').toUpperCase()}
+                        </span>
                         <span className="font-mono tabular-nums text-[#C0C5CE]">
                           In: {a.checkInTime} {a.checkOutTime ? `· Out: ${a.checkOutTime}` : ''}
                         </span>
@@ -617,8 +790,8 @@ export function ClientDashboard({
                   <h3 className="font-display text-lg font-semibold text-[#F4F5F7]">
                     {clientProfile.fullName}
                   </h3>
-                  <p className="text-xs text-[#8D95A3]">
-                    {clientProfile.email} · {clientProfile.mobile}
+                  <p className="text-xs font-mono text-[#E6C667]">
+                    {clientProfile.memberCode || 'ID Pending'} · {clientProfile.mobile}
                   </p>
                 </div>
                 <button
@@ -626,7 +799,7 @@ export function ClientDashboard({
                   onClick={() => setProfileModalOpen(true)}
                   className="min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] text-xs font-semibold cursor-pointer"
                 >
-                  Edit Profile &amp; Medical Info
+                  Edit Profile &amp; Health Info
                 </button>
               </div>
               <div className="grid sm:grid-cols-2 gap-3 text-xs pt-2 border-t border-[#1E2028]">
@@ -658,6 +831,31 @@ export function ClientDashboard({
         </>
       )}
 
+      {wizardOpen && (
+        <MemberActivationWizard
+          currentUserId={userProfile.uid}
+          currentUserRole="client"
+          plans={plans}
+          trainers={[]}
+          settings={settings}
+          existingClient={clientProfile}
+          existingMembershipId={activeMembership?.membershipId}
+          existingPlanName={activeMembership?.planName || clientProfile?.currentPlanName}
+          existingStartDate={activeMembership?.startDate || clientProfile?.membershipStartDate}
+          existingExpiryDate={activeMembership?.endDate || clientProfile?.membershipExpiryDate}
+          existingPaymentCompleted={clientProfile?.paymentStatus === 'completed'}
+          startAtStep={wizardStep}
+          prefillSelf={{
+            uid: userProfile.uid,
+            email: userProfile.email,
+            displayName: userProfile.displayName,
+          }}
+          onClose={() => setWizardOpen(false)}
+          onCompleted={loadData}
+          onOpenIdCard={(card) => setViewingCard(card)}
+        />
+      )}
+
       {profileModalOpen && (
         <ClientRegistrationModal
           currentUserId={userProfile.uid}
@@ -675,24 +873,33 @@ export function ClientDashboard({
         />
       )}
 
-      {renewOpen && clientProfile && (
-        <PaymentCheckoutModal
-          currentUserId={userProfile.uid}
-          currentUserRole="client"
-          clients={[clientProfile]}
-          plans={plans}
-          settings={settings}
-          preselectedClient={clientProfile}
-          onClose={() => setRenewOpen(false)}
-          onCompleted={loadData}
-        />
-      )}
-
       {receiptPayment && (
         <ReceiptModal
           payment={receiptPayment}
           currencyCode={settings.currencyCode}
+          logoUrl={settings.logoUrl}
+          gymName={settings.gymName}
           onClose={() => setReceiptPayment(null)}
+        />
+      )}
+
+      {viewingAcceptance && (
+        <AgreementViewerModal
+          record={viewingAcceptance}
+          onClose={() => setViewingAcceptance(null)}
+        />
+      )}
+
+      {viewingCard && clientProfile && (
+        <PhysicalIdCardModal
+          card={viewingCard}
+          client={clientProfile}
+          gymName={settings.gymName}
+          logoUrl={settings.logoUrl}
+          actorUid={userProfile.uid}
+          actorRole="client"
+          canManageCards={false}
+          onClose={() => setViewingCard(null)}
         />
       )}
     </AppShell>

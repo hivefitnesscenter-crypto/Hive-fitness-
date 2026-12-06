@@ -53,11 +53,13 @@ export function PaymentCheckoutModal({
     preselectedClient?.clientId || clients[0]?.clientId || '',
   );
   const [planId, setPlanId] = useState(plans[0]?.planId || '');
+  const [startDate, setStartDate] = useState(todayDateKey());
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'upi' | 'razorpay_online'>(
     isClientSelf ? 'razorpay_online' : 'upi',
   );
   const [applyHiveDiscount, setApplyHiveDiscount] = useState(true);
   const [paidAmountInput, setPaidAmountInput] = useState('');
+  const [transactionRef, setTransactionRef] = useState('');
   const [notes, setNotes] = useState('');
 
   const [pricing, setPricing] = useState({
@@ -107,25 +109,26 @@ export function PaymentCheckoutModal({
     paidAmount: number;
     razorpayOrderId?: string;
     razorpayPaymentId?: string;
+    txRef?: string;
   }) {
     if (!selectedClient || !selectedPlan) return;
-    const startDate = todayDateKey();
     const endDate = addDaysToDateKey(startDate, selectedPlan.durationDays);
     const membershipId = makeId('mem');
     const balanceAfter = Math.max(0, Math.round((pricing.finalAmount - params.paidAmount) * 100) / 100);
-    const receiptNumber = `HIVE-${Date.now().toString().slice(-6)}`;
+    const receiptNumber = `HF-${Date.now().toString().slice(-6)}`;
 
     await recordMembershipAndPayment({
       membership: {
         membershipId,
         clientId: selectedClient.clientId,
+        memberCode: selectedClient.memberCode || '',
         userId: selectedClient.userId || '',
         clientName: selectedClient.fullName,
         planId: selectedPlan.planId,
         planName: selectedPlan.name,
         startDate,
         endDate,
-        status: balanceAfter <= 0 ? 'active' : 'pending',
+        status: balanceAfter <= 0 && selectedClient.agreementAccepted ? 'active' : 'pending',
         originalPrice: pricing.originalAmount,
         discountAmount: pricing.discountAmount,
         finalAmount: pricing.finalAmount,
@@ -134,7 +137,9 @@ export function PaymentCheckoutModal({
       },
       payment: {
         receiptNumber,
+        transactionRef: params.txRef || params.razorpayPaymentId || '',
         clientId: selectedClient.clientId,
+        memberCode: selectedClient.memberCode || '',
         userId: selectedClient.userId || '',
         clientName: selectedClient.fullName,
         paymentMethod: params.method,
@@ -150,8 +155,9 @@ export function PaymentCheckoutModal({
         razorpayPaymentId: params.razorpayPaymentId || '',
         notes,
         recordedBy: currentUserId,
-        dateKey: startDate,
+        dateKey: todayDateKey(),
       },
+      clientAgreementAccepted: Boolean(selectedClient.agreementAccepted),
       updateClientMembershipStatus: !isClientSelf,
       sendNotification: true,
     });
@@ -177,7 +183,7 @@ export function PaymentCheckoutModal({
           applyHiveDiscount: selectedPlan.hiveAppDiscountEligible && applyHiveDiscount,
           discountPercent: settings.hiveAppDiscountPercent,
           currency: settings.currencyCode,
-          receipt: `HIVE_${Date.now()}`,
+          receipt: `HF_${Date.now()}`,
           notes: {
             clientId: selectedClient.clientId,
             planId: selectedPlan.planId,
@@ -192,8 +198,8 @@ export function PaymentCheckoutModal({
           key: order.keyId,
           amount: order.amount,
           currency: order.currency,
-          name: settings.gymName,
-          description: `${selectedPlan.name} (${order.pricing.discountPercent}% HIVE App Discount)`,
+          name: settings.gymName || 'HIGH FITNESS',
+          description: `${selectedPlan.name} (${order.pricing.discountPercent}% App Discount)`,
           order_id: order.orderId,
           prefill: {
             name: selectedClient.fullName,
@@ -236,6 +242,7 @@ export function PaymentCheckoutModal({
       await finalizeFirestoreRecords({
         method: paymentMethod,
         paidAmount: paidVal,
+        txRef: transactionRef,
       });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Payment processing failed.');
@@ -250,7 +257,7 @@ export function PaymentCheckoutModal({
           <div className="flex items-center gap-2.5">
             <CreditCard className="w-5 h-5 text-[#D4AF37]" />
             <h3 className="font-display text-lg font-semibold text-[#F4F5F7]">
-              Membership Checkout &amp; Billing
+              Membership Billing &amp; Renewal
             </h3>
           </div>
           <button
@@ -280,31 +287,43 @@ export function PaymentCheckoutModal({
               >
                 {clients.map((c) => (
                   <option key={c.clientId} value={c.clientId}>
-                    {c.fullName} · {c.mobile}
+                    {c.fullName} · {c.memberCode || c.mobile}
                   </option>
                 ))}
               </select>
             </label>
           )}
 
-          <label className="block space-y-1">
-            <span className="text-xs text-[#C0C5CE]">Membership Plan *</span>
-            <select
-              required
-              value={planId}
-              onChange={(e) => setPlanId(e.target.value)}
-              className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
-            >
-              {plans.length === 0 && <option value="">No active plans created yet</option>}
-              {plans.map((p) => (
-                <option key={p.planId} value={p.planId}>
-                  {p.name} ({p.durationDays} days) — {settings.currencyCode} {p.price}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="block space-y-1">
+              <span className="text-xs text-[#C0C5CE]">Membership Plan *</span>
+              <select
+                required
+                value={planId}
+                onChange={(e) => setPlanId(e.target.value)}
+                className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
+              >
+                {plans.length === 0 && <option value="">No active plans</option>}
+                {plans.map((p) => (
+                  <option key={p.planId} value={p.planId}>
+                    {p.name} ({p.durationDays}d) — {settings.currencyCode} {p.price}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-          {/* Payment Method */}
+            <label className="block space-y-1">
+              <span className="text-xs text-[#C0C5CE]">Start Date *</span>
+              <input
+                type="date"
+                required
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm font-mono text-[#F4F5F7]"
+              />
+            </label>
+          </div>
+
           <div className="space-y-1.5">
             <span className="text-xs text-[#C0C5CE]">Payment Method</span>
             <div className="grid grid-cols-3 gap-2">
@@ -320,7 +339,7 @@ export function PaymentCheckoutModal({
                         : 'bg-[#070709] border-[#22242D] text-[#A0A7B4]'
                     }`}
                   >
-                    {m === 'cash' ? 'Cash' : m === 'upi' ? 'UPI' : 'Razorpay Online'}
+                    {m === 'cash' ? 'Cash' : m === 'upi' ? 'UPI' : 'Online Payment'}
                   </button>
                 ),
               )}
@@ -338,16 +357,13 @@ export function PaymentCheckoutModal({
               <div className="flex-1 text-xs">
                 <div className="font-semibold text-[#E6C667] flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>Special HIVE App Discount ({settings.hiveAppDiscountPercent}% OFF)</span>
+                  <span>HIGH FITNESS App Discount ({settings.hiveAppDiscountPercent}% OFF)</span>
                 </div>
-                <div className="text-[#C0C5CE]">
-                  Calculated &amp; validated automatically on backend
-                </div>
+                <div className="text-[#C0C5CE]">Calculated &amp; validated on backend</div>
               </div>
             </label>
           )}
 
-          {/* Price Breakdown */}
           <div className="bg-[#070709] border border-[#1E2028] rounded-xl p-4 space-y-2 text-xs">
             <div className="flex justify-between">
               <span className="text-[#8D95A3]">Original Price</span>
@@ -356,7 +372,7 @@ export function PaymentCheckoutModal({
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[#8D95A3]">HIVE Discount ({pricing.discountPercent}%)</span>
+              <span className="text-[#8D95A3]">App Discount ({pricing.discountPercent}%)</span>
               <span className="font-mono tabular-nums text-[#86EFAC]">
                 -{settings.currencyCode} {pricing.discountAmount.toFixed(2)}
               </span>
@@ -370,9 +386,9 @@ export function PaymentCheckoutModal({
           </div>
 
           {paymentMethod !== 'razorpay_online' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <label className="block space-y-1">
-                <span className="text-xs text-[#C0C5CE]">Amount Paid Now</span>
+                <span className="text-xs text-[#C0C5CE]">Amount Paid</span>
                 <input
                   type="number"
                   min={0}
@@ -385,12 +401,22 @@ export function PaymentCheckoutModal({
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-xs text-[#C0C5CE]">Reference / Notes</span>
+                <span className="text-xs text-[#C0C5CE]">Transaction Ref</span>
+                <input
+                  type="text"
+                  value={transactionRef}
+                  onChange={(e) => setTransactionRef(e.target.value)}
+                  placeholder="UTR / Slip #"
+                  className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-[#C0C5CE]">Notes</span>
                 <input
                   type="text"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="UPI ref or desk note"
+                  placeholder="Optional"
                   className="w-full min-h-[44px] bg-[#070709] border border-[#272932] rounded-xl px-3 py-2 text-sm text-[#F4F5F7]"
                 />
               </label>
@@ -399,7 +425,7 @@ export function PaymentCheckoutModal({
 
           {paymentMethod === 'razorpay_online' && !rzpReady && (
             <div className="text-xs text-[#FCD34D] bg-[#1E1A0D] border border-[#D4AF37]/30 rounded-xl px-4 py-3 leading-relaxed">
-              Razorpay API keys (`RAZORPAY_KEY_ID` &amp; `RAZORPAY_KEY_SECRET`) are not configured in server Secrets yet. Add them to enable live Razorpay checkout, or select Cash / UPI for front-desk billing.
+              Razorpay API keys (`RAZORPAY_KEY_ID` &amp; `RAZORPAY_KEY_SECRET`) are not configured yet. Use Cash or UPI at reception.
             </div>
           )}
 
@@ -411,7 +437,7 @@ export function PaymentCheckoutModal({
             {busy
               ? 'Processing...'
               : paymentMethod === 'razorpay_online'
-                ? `Pay ${settings.currencyCode} ${pricing.finalAmount.toFixed(2)} via Razorpay`
+                ? `Pay ${settings.currencyCode} ${pricing.finalAmount.toFixed(2)} Online`
                 : 'Confirm & Generate Receipt'}
           </button>
         </form>

@@ -1,15 +1,25 @@
 import { motion } from 'motion/react';
 
-export const HIVE_LOGO_URL = '/src/assets/images/hive_fitness_logo_1796558848291.jpg';
+export const HIVE_LOGO_URL = '/assets/aistudio/file_000000005b288211b5eb6064a6ce2df2_432f9646.png';
 export const HERO_GYM_URL = '/src/assets/images/hero_gym_interior_1796558848972.jpg';
 export const WORKOUT_STRENGTH_URL = '/src/assets/images/workout_strength_cover_1796558849723.jpg';
 export const WORKOUT_CONDITIONING_URL = '/src/assets/images/workout_conditioning_cover_1796558849981.jpg';
 
+export function resolveBrandLogoUrl(logoUrl?: string): string {
+  const trimmed = logoUrl?.trim();
+  return trimmed ? trimmed : HIVE_LOGO_URL;
+}
+
 interface SplashScreenProps {
+  logoUrl?: string;
+  gymName?: string;
   onContinue: () => void;
 }
 
-export function SplashScreen({ onContinue }: SplashScreenProps) {
+export function SplashScreen({ logoUrl, gymName, onContinue }: SplashScreenProps) {
+  const activeLogo = resolveBrandLogoUrl(logoUrl);
+  const displayName = gymName?.trim() || 'HIGH FITNESS';
+
   return (
     <div className="min-h-screen bg-[#070709] text-[#F4F5F7] flex flex-col items-center justify-center p-6 relative overflow-hidden">
       <div
@@ -23,20 +33,31 @@ export function SplashScreen({ onContinue }: SplashScreenProps) {
         transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
         className="relative z-10 flex flex-col items-center text-center max-w-sm w-full"
       >
-        <div className="w-28 h-28 rounded-3xl overflow-hidden border border-[#D4AF37]/40 bg-[#0F1014] shadow-2xl mb-6 flex items-center justify-center">
+        <div className="w-64 sm:w-72 aspect-[3/2] rounded-2xl overflow-hidden border border-[#D4AF37]/40 bg-[#070709] shadow-2xl mb-6 flex items-center justify-center p-1">
           <img
-            src={HIVE_LOGO_URL}
-            alt="HIVE FITNESS emblem"
+            src={activeLogo}
+            alt={`${displayName} emblem`}
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover"
+            onError={(e) => {
+              if (e.currentTarget.src !== window.location.origin + HIVE_LOGO_URL) {
+                e.currentTarget.src = HIVE_LOGO_URL;
+              }
+            }}
+            className="w-full h-full object-contain rounded-xl"
           />
         </div>
 
         <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#F4F5F7]">
-          HIVE <span className="text-[#D4AF37]">FITNESS</span>
+          {displayName === 'HIGH FITNESS' ? (
+            <>
+              HIGH <span className="text-[#D4AF37]">FITNESS</span>
+            </>
+          ) : (
+            displayName
+          )}
         </h1>
         <p className="mt-2 text-sm text-[#C0C5CE]">
-          Precision Gym Operations · Performance · Membership
+          Precision Gym Operations · Digital Agreements · Access Control
         </p>
 
         <div className="mt-8 w-full flex flex-col gap-3">
