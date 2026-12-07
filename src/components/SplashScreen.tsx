@@ -1,4 +1,5 @@
 import { motion } from 'motion/react';
+import { normalizeBrandName } from '../lib/hiveService';
 
 export const HIVE_LOGO_URL = '/assets/aistudio/file_000000005b288211b5eb6064a6ce2df2_432f9646.png';
 export const HERO_GYM_URL = '/src/assets/images/hero_gym_interior_1796558848972.jpg';
@@ -18,13 +19,13 @@ interface SplashScreenProps {
 
 export function SplashScreen({ logoUrl, gymName, onContinue }: SplashScreenProps) {
   const activeLogo = resolveBrandLogoUrl(logoUrl);
-  const displayName = gymName?.trim() || 'HIGH FITNESS';
+  const displayName = normalizeBrandName(gymName);
 
   return (
     <div className="min-h-screen bg-[#070709] text-[#F4F5F7] flex flex-col items-center justify-center p-6 relative overflow-hidden">
       <div
         aria-hidden="true"
-        className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(212,175,55,0.10)_0%,rgba(7,7,9,0)_62%)] pointer-events-none"
+        className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(212,175,55,0.12)_0%,rgba(7,7,9,0)_62%)] pointer-events-none"
       />
 
       <motion.div
@@ -48,16 +49,16 @@ export function SplashScreen({ logoUrl, gymName, onContinue }: SplashScreenProps
         </div>
 
         <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#F4F5F7]">
-          {displayName === 'HIGH FITNESS' ? (
+          {displayName === 'HiveFitness' ? (
             <>
-              HIGH <span className="text-[#D4AF37]">FITNESS</span>
+              HIVE <span className="text-[#D4AF37]">FITNESS</span>
             </>
           ) : (
             displayName
           )}
         </h1>
         <p className="mt-2 text-sm text-[#C0C5CE]">
-          Precision Gym Operations · Digital Agreements · Access Control
+          Run for your health · Let&apos;s start your journey
         </p>
 
         <div className="mt-8 w-full flex flex-col gap-3">
@@ -66,7 +67,7 @@ export function SplashScreen({ logoUrl, gymName, onContinue }: SplashScreenProps
             onClick={onContinue}
             className="w-full min-h-[48px] py-3 px-6 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E6C667] text-[#070709] font-semibold text-sm tracking-wide hover:opacity-95 active:scale-[0.98] transition-all cursor-pointer"
           >
-            Enter Portal
+            Enter HiveFitness
           </button>
         </div>
       </motion.div>

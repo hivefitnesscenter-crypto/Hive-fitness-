@@ -119,7 +119,7 @@ export function QrScannerModal({
           <div className="flex items-center gap-2.5">
             <QrCode className="w-5 h-5 text-[#D4AF37]" />
             <h3 className="font-display text-lg font-semibold text-[#F4F5F7]">
-              HIGH FITNESS QR Scanner
+              HiveFitness QR Scanner
             </h3>
           </div>
           <button

@@ -18,7 +18,7 @@ export function ReceiptModal({
   onClose,
 }: ReceiptModalProps) {
   const activeLogo = resolveBrandLogoUrl(logoUrl);
-  const displayName = gymName?.trim() || 'HIGH FITNESS';
+  const displayName = gymName?.trim() && gymName.trim().toUpperCase() !== 'HIGH FITNESS' ? gymName.trim() : 'HiveFitness';
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
@@ -101,7 +101,7 @@ export function ReceiptModal({
             </div>
             <div className="flex justify-between">
               <span className="text-[#8D95A3]">
-                HIGH FITNESS Discount ({payment.discountPercent}%)
+                {displayName} Discount ({payment.discountPercent}%)
               </span>
               <span className="font-mono tabular-nums text-[#86EFAC]">
                 -{currencyCode} {payment.discountAmount.toFixed(2)}

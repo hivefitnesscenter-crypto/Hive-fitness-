@@ -1,6 +1,7 @@
 import {
   type CheckInMethod,
   type EntryValidationOutcome,
+  type LoginPortalChoice,
   type UserRole,
 } from '../types/hive';
 import { auth } from './firebase';
@@ -17,25 +18,151 @@ async function authHeaders(): Promise<HeadersInit> {
   };
 }
 
-export async function apiVerifyUserRole(selectedRole: UserRole): Promise<{
+export async function apiVerifyUserRole(selectedPortal: LoginPortalChoice): Promise<{
   authorized: boolean;
   role: UserRole;
   permissions: string[];
+  designation?: string;
+  staffIdCode?: string;
+  canViewMedicalHistory?: boolean;
+  passwordResetRequired?: boolean;
 }> {
   const headers = await authHeaders();
   const res = await fetch('/api/auth/verify-role', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ selectedRole }),
+    body: JSON.stringify({ selectedPortal }),
   });
   const data = await res.json();
   if (!res.ok || !data.authorized) {
     throw new Error(data.error || 'Role verification denied by server.');
   }
+  return data;
+}
+
+export async function apiSendRegistrationOtp(mobile: string, fullName?: string) {
+  const res = await fetch('/api/otp/registration/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mobile, fullName }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to send registration OTP.');
   return data as {
-    authorized: boolean;
-    role: UserRole;
-    permissions: string[];
+    sent: boolean;
+    maskedMobile: string;
+    expiresAt: number;
+    expiryMinutes: number;
+    deliveryMode: 'sms_gateway' | 'verification_dispatch';
+    previewOtp?: string;
+  };
+}
+
+export async function apiVerifyRegistrationOtp(mobile: string, otp: string) {
+  const res = await fetch('/api/otp/registration/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mobile, otp }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.verified) {
+    throw new Error(data.error || 'Mobile OTP verification failed.');
+  }
+  return data as {
+    verified: boolean;
+    mobile: string;
+    verifiedAt: number;
+    verificationToken: string;
+  };
+}
+
+export async function apiValidateClientGpsCheckIn(payload: {
+  clientId: string;
+  lat: number;
+  lng: number;
+  accuracyMeters?: number;
+}) {
+  const headers = await authHeaders();
+  const res = await fetch('/api/attendance/client/checkin', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.allowed) {
+    throw new Error(data.error || 'GPS check-in rejected.');
+  }
+  return data as {
+    allowed: boolean;
+    distanceMeters: number;
+    allowedRadiusMeters: number;
+    dateKey: string;
+    checkInTime: string;
+    serverTimestampUtc: string;
+  };
+}
+
+export async function apiValidateClientGpsCheckOut(payload: {
+  clientId: string;
+  lat: number;
+  lng: number;
+}) {
+  const headers = await authHeaders();
+  const res = await fetch('/api/attendance/client/checkout', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.allowed) {
+    throw new Error(data.error || 'GPS check-out rejected.');
+  }
+  return data as {
+    allowed: boolean;
+    distanceMeters: number;
+    allowedRadiusMeters: number;
+    dateKey: string;
+    checkOutTime: string;
+    serverTimestampUtc: string;
+  };
+}
+
+export async function apiGetStaffAttendanceServerContext() {
+  const headers = await authHeaders();
+  const res = await fetch('/api/attendance/staff/context', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({}),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Unable to verify server shift timestamp.');
+  return data as {
+    dateKey: string;
+    timeIST: string;
+    serverTimestampUtc: string;
+    epochMs: number;
+  };
+}
+
+export async function apiValidateWeightWindowContext(slot: 'check_in' | 'check_out') {
+  const headers = await authHeaders();
+  const res = await fetch('/api/weights/validate-context', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ slot }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.allowed) {
+    throw new Error(data.error || 'Daily weight entry window validation failed.');
+  }
+  return data as {
+    allowed: boolean;
+    dateKey: string;
+    timeIST: string;
+    serverTimestampUtc: string;
+    hourIST: number;
+    windowStartHour: number;
+    windowEndHour: number;
   };
 }
 

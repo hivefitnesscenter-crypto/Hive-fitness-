@@ -1,4 +1,6 @@
-export type UserRole = 'admin' | 'staff' | 'trainer' | 'client';
+export type UserRole = 'admin' | 'staff' | 'client';
+export type LegacyUserRole = UserRole | 'trainer';
+export type LoginPortalChoice = 'client' | 'staff_portal';
 
 export type StaffPermission =
   | 'clients'
@@ -8,17 +10,23 @@ export type StaffPermission =
   | 'id_cards'
   | 'follow_ups'
   | 'notifications'
-  | 'manual_override';
+  | 'manual_override'
+  | 'workouts'
+  | 'leave_requests'
+  | 'reviews_view';
 
 export const ALL_STAFF_PERMISSIONS: { id: StaffPermission; label: string }[] = [
-  { id: 'clients', label: 'Register & Search Members' },
+  { id: 'clients', label: 'Client Roster & Onboarding View' },
   { id: 'memberships', label: 'Activate & Renew Memberships' },
   { id: 'payments', label: 'Record Payments & Receipts' },
-  { id: 'attendance', label: 'QR / Mobile OTP / ID Card Check-In' },
+  { id: 'attendance', label: 'Member Check-In & Verification' },
   { id: 'id_cards', label: 'Issue & Reissue Physical ID Cards' },
-  { id: 'manual_override', label: 'Manual Reception Verification' },
-  { id: 'follow_ups', label: 'Customer Follow-Ups' },
+  { id: 'workouts', label: 'Workout Batches & Group Sessions' },
+  { id: 'leave_requests', label: 'Submit Leave & View Member Requests' },
+  { id: 'reviews_view', label: 'View Reviews & Complaints (Read-Only)' },
   { id: 'notifications', label: 'Send Member Reminders' },
+  { id: 'follow_ups', label: 'Customer Follow-Ups' },
+  { id: 'manual_override', label: 'Manual Reception Verification' },
 ];
 
 export const SCHEMA_LIMITS = {
@@ -30,12 +38,12 @@ export const SCHEMA_LIMITS = {
   MEDICAL_HISTORY_MAX: 1000,
   EXERCISES_MAX: 3000,
   URL_MAX: 600,
-  AGREEMENT_TEXT_MAX: 12000,
+  AGREEMENT_TEXT_MAX: 16000,
 } as const;
 
-export type PlanDurationType = 'monthly' | 'three_month' | 'six_month';
+export type PlanDurationType = 'monthly' | 'three_month' | 'six_month' | 'yearly';
 
-export type CheckInMethod = 'qr' | 'mobile_otp' | 'id_card' | 'manual';
+export type CheckInMethod = 'gps' | 'qr' | 'mobile_otp' | 'id_card' | 'manual';
 
 export type EntryValidationOutcome =
   | 'Entry Allowed'
@@ -45,6 +53,80 @@ export type EntryValidationOutcome =
   | 'Membership Suspended'
   | 'Verification Failed';
 
+export type MedicalQuestionAnswer = 'yes' | 'no' | 'not_applicable';
+
+export interface MedicalQuestionConfig {
+  index: number;
+  id: string;
+  question: string;
+  allowNotApplicable?: boolean;
+  requiresDetailsOnYes: boolean;
+}
+
+export const MEDICAL_QUESTIONS: MedicalQuestionConfig[] = [
+  {
+    index: 0,
+    id: 'q1_existing_conditions',
+    question: '1. Do you have any existing medical conditions?',
+    requiresDetailsOnYes: true,
+  },
+  {
+    index: 1,
+    id: 'q2_heart_problems',
+    question: '2. Do you have any heart-related problems?',
+    requiresDetailsOnYes: true,
+  },
+  {
+    index: 2,
+    id: 'q3_blood_pressure',
+    question: '3. Do you have high blood pressure or low blood pressure?',
+    requiresDetailsOnYes: true,
+  },
+  {
+    index: 3,
+    id: 'q4_diabetes',
+    question: '4. Do you have diabetes?',
+    requiresDetailsOnYes: true,
+  },
+  {
+    index: 4,
+    id: 'q5_asthma_breathing',
+    question: '5. Do you have asthma or any breathing-related problems?',
+    requiresDetailsOnYes: true,
+  },
+  {
+    index: 5,
+    id: 'q6_medications',
+    question: '6. Are you currently taking any medications?',
+    requiresDetailsOnYes: true,
+  },
+  {
+    index: 6,
+    id: 'q7_recent_surgery',
+    question: '7. Have you undergone any surgery recently?',
+    requiresDetailsOnYes: true,
+  },
+  {
+    index: 7,
+    id: 'q8_pain_injury',
+    question: '8. Do you have any current pain, injury or physical discomfort?',
+    requiresDetailsOnYes: true,
+  },
+  {
+    index: 8,
+    id: 'q9_pregnant_breastfeeding',
+    question: '9. Are you pregnant or breastfeeding? (If applicable)',
+    allowNotApplicable: true,
+    requiresDetailsOnYes: true,
+  },
+  {
+    index: 9,
+    id: 'q10_other_health',
+    question: '10. Is there anything else about your health we should know?',
+    requiresDetailsOnYes: true,
+  },
+];
+
 export interface UserProfile {
   uid: string;
   email: string;
@@ -52,6 +134,12 @@ export interface UserProfile {
   role: UserRole;
   status: 'active' | 'suspended';
   permissions: StaffPermission[];
+  designation?: string;
+  staffIdCode?: string;
+  canViewMedicalHistory?: boolean;
+  mobile?: string;
+  mobileVerified?: boolean;
+  passwordResetRequired?: boolean;
   inviteId?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -62,6 +150,9 @@ export interface RoleInvite {
   email: string;
   fullName: string;
   role: 'staff' | 'trainer';
+  designation?: string;
+  staffIdCode?: string;
+  canViewMedicalHistory?: boolean;
   permissions: StaffPermission[];
   status: 'pending' | 'claimed' | 'revoked';
   createdBy: string;
@@ -88,6 +179,8 @@ export interface ClientProfile {
   photoUrl?: string;
   heightCm: number;
   weightKg: number;
+  startingWeightKg?: number;
+  currentWeightKg?: number;
   fitnessGoal: string;
   healthDeclarationSummary?: string;
   assignedTrainerId?: string;
@@ -96,6 +189,12 @@ export interface ClientProfile {
   qrCodeToken: string;
   qrActive: boolean;
   mobileVerificationActive: boolean;
+  mobileVerified?: boolean;
+  emailVerified?: boolean;
+  medicalCompleted?: boolean;
+  termsAccepted?: boolean;
+  termsAcceptedAt?: string;
+  termsVersion?: string;
   agreementAccepted: boolean;
   acceptedAgreementId?: string;
   acceptedAgreementVersion?: string;
@@ -110,10 +209,28 @@ export interface ClientProfile {
   updatedAt?: unknown;
 }
 
+export interface ClientRosterItem {
+  clientId: string;
+  memberCode: string;
+  userId: string;
+  fullName: string;
+  startingWeightKg: number;
+  currentWeightKg: number;
+  lastWeightDateKey?: string;
+  attendanceStatus: 'checked_in' | 'checked_out' | 'none';
+  leaveStatus: 'active' | 'on_leave' | 'on_hold' | 'pending_request';
+  membershipStatus: 'active' | 'expired' | 'pending' | 'frozen' | 'cancelled' | 'suspended';
+  updatedAt?: unknown;
+}
+
 export interface MedicalRecord {
   clientId: string;
   userId: string;
   assignedTrainerEmail?: string;
+  heightCm?: number;
+  startingWeightKg?: number;
+  questionnaireAnswers?: MedicalQuestionAnswer[];
+  questionnaireDetails?: string[];
   medicalHistory: string;
   cardiovascularConditions: string;
   bloodPressure: string;
@@ -128,13 +245,45 @@ export interface MedicalRecord {
   updatedAt?: unknown;
 }
 
+export interface DailyWeightEntry {
+  entryId: string;
+  clientId: string;
+  userId: string;
+  clientName: string;
+  dateKey: string;
+  slot: 'check_in' | 'check_out';
+  weightKg: number;
+  recordedTimeIST: string;
+  serverTimestampUtc: string;
+  notes?: string;
+  createdAt?: unknown;
+}
+
+export interface WeightCorrectionRecord {
+  correctionId: string;
+  originalEntryId: string;
+  clientId: string;
+  clientUserId: string;
+  dateKey: string;
+  slot: 'check_in' | 'check_out';
+  previousWeightKg: number;
+  correctedWeightKg: number;
+  reason: string;
+  correctedBy: string;
+  correctedByName: string;
+  createdAt?: unknown;
+}
+
 export interface StaffMember {
   staffId: string;
+  staffIdCode?: string;
   userId?: string;
   fullName: string;
   email: string;
   mobile: string;
   designation: string;
+  canViewMedicalHistory?: boolean;
+  passwordResetRequired?: boolean;
   permissions: StaffPermission[];
   status: 'active' | 'inactive';
   createdAt?: unknown;
@@ -161,9 +310,28 @@ export interface MembershipPlan {
   durationType: PlanDurationType;
   durationDays: number;
   price: number;
+  originalPrice?: number;
+  discountPercent?: number;
+  offerLabel?: string;
+  benefits?: string[];
   description: string;
   hiveAppDiscountEligible: boolean;
   isActive: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DiscountOffer {
+  offerId: string;
+  code: string;
+  title: string;
+  description: string;
+  discountPercent: number;
+  validFrom: string;
+  validTo: string;
+  applicablePlanIds: string[];
+  isActive: boolean;
+  createdBy: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -198,15 +366,16 @@ export interface PaymentRecord {
   memberCode?: string;
   userId: string;
   clientName: string;
-  paymentMethod: 'cash' | 'upi' | 'razorpay_online';
+  paymentMethod: 'cash' | 'upi' | 'card' | 'razorpay_online';
   originalAmount: number;
   discountPercent: number;
   discountAmount: number;
   finalAmount: number;
   paidAmount: number;
   balanceAfter: number;
-  status: 'completed' | 'pending' | 'refunded';
+  status: 'completed' | 'pending' | 'failed' | 'refunded';
   hiveAppDiscountApplied: boolean;
+  promoCode?: string;
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
   notes?: string;
@@ -277,6 +446,13 @@ export interface AttendanceRecord {
   checkInTime: string;
   checkOutTime?: string;
   checkInMethod?: CheckInMethod;
+  gpsVerified?: boolean;
+  gpsLat?: number;
+  gpsLng?: number;
+  distanceMeters?: number;
+  checkOutLat?: number;
+  checkOutLng?: number;
+  checkOutDistanceMeters?: number;
   staffId?: string;
   staffName?: string;
   reason?: string;
@@ -286,6 +462,76 @@ export interface AttendanceRecord {
   qrVerified: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface LeavePermissionRequest {
+  requestId: string;
+  requesterRole: 'client' | 'staff';
+  requesterUserId: string;
+  requesterProfileId: string;
+  requesterName: string;
+  requesterCode?: string;
+  requestType:
+    | 'client_leave'
+    | 'client_permission'
+    | 'membership_hold'
+    | 'membership_extension'
+    | 'staff_leave'
+    | 'staff_permission';
+  fromDate: string;
+  toDate: string;
+  durationLabel?: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  adminRemarks?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ReviewComplaintItem {
+  itemId: string;
+  clientId: string;
+  userId: string;
+  clientName: string;
+  type: 'review' | 'complaint';
+  rating?: number;
+  subject: string;
+  message: string;
+  status: 'open' | 'in_review' | 'resolved';
+  adminReply?: string;
+  repliedBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface WorkoutBatch {
+  batchId: string;
+  title: string;
+  category: string;
+  scheduleTime: string;
+  participantIds: string[];
+  participantNames: string[];
+  coachUserId: string;
+  coachName: string;
+  notes?: string;
+  status: 'active' | 'archived';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface WorkoutSessionRecord {
+  sessionId: string;
+  batchId: string;
+  batchTitle: string;
+  dateKey: string;
+  presentClientIds: string[];
+  presentClientNames: string[];
+  summary: string;
+  conductedByUserId: string;
+  conductedByName: string;
+  createdAt?: unknown;
 }
 
 export interface AuditLogRecord {
@@ -380,7 +626,7 @@ export interface FollowUpRecord {
 export interface NotificationItem {
   notificationId: string;
   targetUserId: string;
-  targetRole: 'all' | UserRole;
+  targetRole: 'all' | 'admin' | 'staff' | 'trainer' | 'client';
   category:
     | 'registration'
     | 'agreement'
@@ -392,6 +638,8 @@ export interface NotificationItem {
     | 'workout'
     | 'follow_up'
     | 'renewal'
+    | 'leave'
+    | 'complaint'
     | 'announcement';
   title: string;
   message: string;
@@ -405,6 +653,7 @@ export interface StaffAttendanceRecord {
   staffId: string;
   userId: string;
   staffName: string;
+  designation?: string;
   dateKey: string;
   recordType: 'shift' | 'leave';
   checkInTime?: string;
@@ -412,6 +661,8 @@ export interface StaffAttendanceRecord {
   hoursWorked: number;
   leaveReason?: string;
   status: 'present' | 'checked_out' | 'on_leave';
+  correctedByAdmin?: string;
+  correctionReason?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -439,12 +690,59 @@ export interface ExpenseRecord {
   notes?: string;
   recordedBy: string;
   createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface RevenueRecord {
+  revenueId: string;
+  title: string;
+  category: string;
+  amount: number;
+  paymentMethod?: 'cash' | 'upi' | 'card' | 'razorpay_online';
+  dateKey: string;
+  notes?: string;
+  recordedBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FinancialAuditLogRecord {
+  auditId: string;
+  entityType: 'expense' | 'revenue';
+  entityId: string;
+  action: 'create' | 'update' | 'delete';
+  previousAmount?: number;
+  newAmount?: number;
+  title: string;
+  reason: string;
+  actorId: string;
+  actorEmail: string;
+  dateKey: string;
+  timeIST: string;
+  createdAt?: unknown;
+}
+
+export interface RegistryLockRecord {
+  lockKey: string;
+  kind: 'email' | 'mobile';
+  uid: string;
+  createdAt?: unknown;
 }
 
 export interface AppSettings {
   settingId: string;
   gymName: string;
   logoUrl?: string;
+  gymAddress?: string;
+  gymLat?: number;
+  gymLng?: number;
+  gymRadiusMeters?: number;
+  morningWeightStartHour?: number;
+  morningWeightEndHour?: number;
+  upiId?: string;
+  upiMerchantName?: string;
+  paymentGatewayEnabled?: boolean;
+  gatewayProviderLabel?: string;
   hiveAppDiscountPercent: number;
   currencyCode: string;
   expiryReminderDays: number;

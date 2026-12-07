@@ -16,7 +16,7 @@ export function AgreementViewerModal({ record, onClose }: AgreementViewerModalPr
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>HIGH FITNESS Agreement - ${record.memberCode}</title>
+  <title>HiveFitness Agreement - ${record.memberCode}</title>
   <style>
     body { font-family: Arial, sans-serif; color: #111; max-width: 820px; margin: 32px auto; padding: 0 20px; line-height: 1.55; }
     h1 { margin-bottom: 4px; }
@@ -27,7 +27,7 @@ export function AgreementViewerModal({ record, onClose }: AgreementViewerModalPr
   </style>
 </head>
 <body>
-  <h1>HIGH FITNESS — Digital Membership Agreement Record</h1>
+  <h1>HiveFitness — Digital Membership Agreement Record</h1>
   <div>Immutable Acceptance Certificate · Reference: <strong>${record.acceptanceId}</strong></div>
   <div class="meta grid">
     <div><strong>Member Name:</strong> ${record.memberFullName}</div>
@@ -52,7 +52,7 @@ export function AgreementViewerModal({ record, onClose }: AgreementViewerModalPr
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `HIGH_FITNESS_Agreement_${record.memberCode}_${record.agreementVersion}.html`);
+    link.setAttribute('download', `HiveFitness_Agreement_${record.memberCode}_${record.agreementVersion}.html`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

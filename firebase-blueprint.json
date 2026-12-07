@@ -2,7 +2,7 @@
   "entities": {
     "Admin": {
       "title": "Admin",
-      "description": "Authorized HIGH FITNESS administrator grant.",
+      "description": "Authorized HiveFitness administrator grant.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -22,6 +22,12 @@
         "role": { "type": "string", "enum": ["admin", "staff", "trainer", "client"] },
         "status": { "type": "string", "enum": ["active", "suspended"] },
         "permissions": { "type": "array" },
+        "designation": { "type": "string", "maxLength": 80 },
+        "staffIdCode": { "type": "string", "maxLength": 64 },
+        "canViewMedicalHistory": { "type": "boolean" },
+        "mobile": { "type": "string", "maxLength": 30 },
+        "mobileVerified": { "type": "boolean" },
+        "passwordResetRequired": { "type": "boolean" },
         "inviteId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -30,13 +36,16 @@
     },
     "RoleInvite": {
       "title": "RoleInvite",
-      "description": "Admin-issued reception staff or trainer role invitation.",
+      "description": "Admin-issued staff or trainer role record.",
       "type": "object",
       "properties": {
         "inviteId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "email": { "type": "string", "minLength": 3, "maxLength": 160 },
         "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "role": { "type": "string", "enum": ["staff", "trainer"] },
+        "designation": { "type": "string", "maxLength": 80 },
+        "staffIdCode": { "type": "string", "maxLength": 64 },
+        "canViewMedicalHistory": { "type": "boolean" },
         "permissions": { "type": "array" },
         "status": { "type": "string", "enum": ["pending", "claimed", "revoked"] },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -47,7 +56,7 @@
     },
     "Client": {
       "title": "Client",
-      "description": "Member profile, activation flags, QR status, agreement status, and fitness goals.",
+      "description": "Member profile, verification flags, onboarding state, and membership status.",
       "type": "object",
       "properties": {
         "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -68,6 +77,8 @@
         "photoUrl": { "type": "string", "maxLength": 600 },
         "heightCm": { "type": "number" },
         "weightKg": { "type": "number" },
+        "startingWeightKg": { "type": "number" },
+        "currentWeightKg": { "type": "number" },
         "fitnessGoal": { "type": "string", "maxLength": 200 },
         "healthDeclarationSummary": { "type": "string", "maxLength": 600 },
         "assignedTrainerId": { "type": "string", "maxLength": 128 },
@@ -76,6 +87,12 @@
         "qrCodeToken": { "type": "string", "maxLength": 256 },
         "qrActive": { "type": "boolean" },
         "mobileVerificationActive": { "type": "boolean" },
+        "mobileVerified": { "type": "boolean" },
+        "emailVerified": { "type": "boolean" },
+        "medicalCompleted": { "type": "boolean" },
+        "termsAccepted": { "type": "boolean" },
+        "termsAcceptedAt": { "type": "string", "maxLength": 64 },
+        "termsVersion": { "type": "string", "maxLength": 40 },
         "agreementAccepted": { "type": "boolean" },
         "acceptedAgreementId": { "type": "string", "maxLength": 128 },
         "acceptedAgreementVersion": { "type": "string", "maxLength": 40 },
@@ -89,40 +106,39 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "clientId",
-        "memberCode",
-        "userId",
-        "fullName",
-        "dateOfBirth",
-        "gender",
-        "mobile",
-        "email",
-        "address",
-        "emergencyContactName",
-        "emergencyContactPhone",
-        "isMinor",
-        "heightCm",
-        "weightKg",
-        "fitnessGoal",
-        "qrCodeToken",
-        "qrActive",
-        "mobileVerificationActive",
-        "agreementAccepted",
-        "entryAccessActive",
-        "membershipStatus",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["clientId", "memberCode", "userId", "fullName", "dateOfBirth", "gender", "mobile", "email", "address", "emergencyContactName", "emergencyContactPhone", "isMinor", "heightCm", "weightKg", "fitnessGoal", "qrCodeToken", "qrActive", "mobileVerificationActive", "agreementAccepted", "entryAccessActive", "membershipStatus", "createdAt", "updatedAt"]
+    },
+    "ClientRoster": {
+      "title": "ClientRoster",
+      "description": "Privacy-filtered common client list for Staff and Trainers excluding private contact and payment info.",
+      "type": "object",
+      "properties": {
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberCode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "startingWeightKg": { "type": "number" },
+        "currentWeightKg": { "type": "number" },
+        "lastWeightDateKey": { "type": "string", "maxLength": 20 },
+        "attendanceStatus": { "type": "string", "enum": ["checked_in", "checked_out", "none"] },
+        "leaveStatus": { "type": "string", "enum": ["active", "on_leave", "on_hold", "pending_request"] },
+        "membershipStatus": { "type": "string", "enum": ["active", "expired", "pending", "frozen", "cancelled", "suspended"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["clientId", "memberCode", "userId", "fullName", "startingWeightKg", "currentWeightKg", "attendanceStatus", "leaveStatus", "membershipStatus", "updatedAt"]
     },
     "MedicalRecord": {
       "title": "MedicalRecord",
-      "description": "Restricted member health declaration and medical screening.",
+      "description": "Restricted 10-question member health screening and medical history.",
       "type": "object",
       "properties": {
         "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "userId": { "type": "string", "maxLength": 128 },
         "assignedTrainerEmail": { "type": "string", "maxLength": 160 },
+        "heightCm": { "type": "number" },
+        "startingWeightKg": { "type": "number" },
+        "questionnaireAnswers": { "type": "array" },
+        "questionnaireDetails": { "type": "array" },
         "medicalHistory": { "type": "string", "maxLength": 1000 },
         "cardiovascularConditions": { "type": "string", "maxLength": 400 },
         "bloodPressure": { "type": "string", "maxLength": 60 },
@@ -138,17 +154,59 @@
       },
       "required": ["clientId", "userId", "medicalHistory", "cardiovascularConditions", "bloodPressure", "diabetes", "asthma", "thyroidConditions", "pcos", "previousInjuries", "allergies", "updatedBy", "createdAt", "updatedAt"]
     },
+    "DailyWeightEntry": {
+      "title": "DailyWeightEntry",
+      "description": "Append-only daily check-in and check-out weight entry logged by client.",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "dateKey": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "slot": { "type": "string", "enum": ["check_in", "check_out"] },
+        "weightKg": { "type": "number" },
+        "recordedTimeIST": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "serverTimestampUtc": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entryId", "clientId", "userId", "clientName", "dateKey", "slot", "weightKg", "recordedTimeIST", "serverTimestampUtc", "createdAt"]
+    },
+    "WeightCorrection": {
+      "title": "WeightCorrection",
+      "description": "Immutable Admin audited correction record for client daily weights.",
+      "type": "object",
+      "properties": {
+        "correctionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "originalEntryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dateKey": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "slot": { "type": "string", "enum": ["check_in", "check_out"] },
+        "previousWeightKg": { "type": "number" },
+        "correctedWeightKg": { "type": "number" },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "correctedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "correctedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["correctionId", "originalEntryId", "clientId", "clientUserId", "dateKey", "slot", "previousWeightKg", "correctedWeightKg", "reason", "correctedBy", "correctedByName", "createdAt"]
+    },
     "Staff": {
       "title": "Staff",
-      "description": "Reception staff profile and assigned permissions.",
+      "description": "Unified Staff & Trainer profile created and controlled by Admin.",
       "type": "object",
       "properties": {
         "staffId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "staffIdCode": { "type": "string", "maxLength": 64 },
         "userId": { "type": "string", "maxLength": 128 },
         "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "email": { "type": "string", "minLength": 3, "maxLength": 160 },
         "mobile": { "type": "string", "maxLength": 30 },
         "designation": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "canViewMedicalHistory": { "type": "boolean" },
+        "passwordResetRequired": { "type": "boolean" },
         "permissions": { "type": "array" },
         "status": { "type": "string", "enum": ["active", "inactive"] },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -158,7 +216,7 @@
     },
     "Trainer": {
       "title": "Trainer",
-      "description": "Trainer profile, schedule, and working hours.",
+      "description": "Legacy trainer record.",
       "type": "object",
       "properties": {
         "trainerId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -177,14 +235,18 @@
     },
     "MembershipPlan": {
       "title": "MembershipPlan",
-      "description": "Three core HIGH FITNESS membership plans: Monthly, Quarterly (3 Months), Half-Yearly (6 Months).",
+      "description": "Four HiveFitness packages: Monthly, Quarterly, Half-Yearly, Yearly.",
       "type": "object",
       "properties": {
         "planId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "durationType": { "type": "string", "enum": ["monthly", "three_month", "six_month"] },
+        "durationType": { "type": "string", "enum": ["monthly", "three_month", "six_month", "yearly"] },
         "durationDays": { "type": "number" },
         "price": { "type": "number" },
+        "originalPrice": { "type": "number" },
+        "discountPercent": { "type": "number" },
+        "offerLabel": { "type": "string", "maxLength": 80 },
+        "benefits": { "type": "array" },
         "description": { "type": "string", "maxLength": 300 },
         "hiveAppDiscountEligible": { "type": "boolean" },
         "isActive": { "type": "boolean" },
@@ -192,6 +254,26 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["planId", "name", "durationType", "durationDays", "price", "description", "hiveAppDiscountEligible", "isActive", "createdAt", "updatedAt"]
+    },
+    "DiscountOffer": {
+      "title": "DiscountOffer",
+      "description": "Promotional and festival discount offers configured by Admin.",
+      "type": "object",
+      "properties": {
+        "offerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "discountPercent": { "type": "number" },
+        "validFrom": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "validTo": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "applicablePlanIds": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["offerId", "code", "title", "description", "discountPercent", "validFrom", "validTo", "applicablePlanIds", "isActive", "createdBy", "createdAt", "updatedAt"]
     },
     "Membership": {
       "title": "Membership",
@@ -232,15 +314,16 @@
         "memberCode": { "type": "string", "maxLength": 64 },
         "userId": { "type": "string", "maxLength": 128 },
         "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "paymentMethod": { "type": "string", "enum": ["cash", "upi", "razorpay_online"] },
+        "paymentMethod": { "type": "string", "enum": ["cash", "upi", "card", "razorpay_online"] },
         "originalAmount": { "type": "number" },
         "discountPercent": { "type": "number" },
         "discountAmount": { "type": "number" },
         "finalAmount": { "type": "number" },
         "paidAmount": { "type": "number" },
         "balanceAfter": { "type": "number" },
-        "status": { "type": "string", "enum": ["completed", "pending", "refunded"] },
+        "status": { "type": "string", "enum": ["completed", "pending", "failed", "refunded"] },
         "hiveAppDiscountApplied": { "type": "boolean" },
+        "promoCode": { "type": "string", "maxLength": 40 },
         "razorpayOrderId": { "type": "string", "maxLength": 128 },
         "razorpayPaymentId": { "type": "string", "maxLength": 128 },
         "notes": { "type": "string", "maxLength": 300 },
@@ -253,13 +336,13 @@
     },
     "AgreementVersion": {
       "title": "AgreementVersion",
-      "description": "Versioned HIGH FITNESS Membership Agreement master text.",
+      "description": "Versioned HiveFitness agreement and policy text.",
       "type": "object",
       "properties": {
         "agreementId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "version": { "type": "string", "minLength": 2, "maxLength": 40 },
         "title": { "type": "string", "minLength": 3, "maxLength": 160 },
-        "content": { "type": "string", "minLength": 50, "maxLength": 12000 },
+        "content": { "type": "string", "minLength": 50, "maxLength": 16000 },
         "requiresReacceptance": { "type": "boolean" },
         "isActive": { "type": "boolean" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -269,7 +352,7 @@
     },
     "AgreementAcceptance": {
       "title": "AgreementAcceptance",
-      "description": "Immutable legal digital acceptance record with IST/UTC timestamps, signature, and full agreement snapshot.",
+      "description": "Immutable legal digital acceptance record.",
       "type": "object",
       "properties": {
         "acceptanceId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -281,7 +364,7 @@
         "membershipPlan": { "type": "string", "minLength": 1, "maxLength": 120 },
         "agreementId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "agreementVersion": { "type": "string", "minLength": 2, "maxLength": 40 },
-        "agreementSnapshot": { "type": "string", "minLength": 50, "maxLength": 12000 },
+        "agreementSnapshot": { "type": "string", "minLength": 50, "maxLength": 16000 },
         "acceptanceStatus": { "type": "string", "enum": ["accepted"] },
         "acceptanceDateIST": { "type": "string", "minLength": 4, "maxLength": 40 },
         "acceptanceTimeIST": { "type": "string", "minLength": 4, "maxLength": 40 },
@@ -291,30 +374,11 @@
         "ipAddress": { "type": "string", "maxLength": 80 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "acceptanceId",
-        "clientId",
-        "memberCode",
-        "userId",
-        "memberFullName",
-        "mobileNumber",
-        "membershipPlan",
-        "agreementId",
-        "agreementVersion",
-        "agreementSnapshot",
-        "acceptanceStatus",
-        "acceptanceDateIST",
-        "acceptanceTimeIST",
-        "timeZone",
-        "serverTimestampUtc",
-        "digitalSignature",
-        "ipAddress",
-        "createdAt"
-      ]
+      "required": ["acceptanceId", "clientId", "memberCode", "userId", "memberFullName", "mobileNumber", "membershipPlan", "agreementId", "agreementVersion", "agreementSnapshot", "acceptanceStatus", "acceptanceDateIST", "acceptanceTimeIST", "timeZone", "serverTimestampUtc", "digitalSignature", "ipAddress", "createdAt"]
     },
     "PhysicalIdCard": {
       "title": "PhysicalIdCard",
-      "description": "Physical gym membership ID card record linked to active member and QR token.",
+      "description": "Physical gym membership ID card record.",
       "type": "object",
       "properties": {
         "cardId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -338,7 +402,7 @@
     },
     "Attendance": {
       "title": "Attendance",
-      "description": "Verified member gym check-in and check-out record.",
+      "description": "Verified member GPS / reception check-in and check-out record.",
       "type": "object",
       "properties": {
         "attendanceId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -349,7 +413,14 @@
         "dateKey": { "type": "string", "minLength": 8, "maxLength": 20 },
         "checkInTime": { "type": "string", "minLength": 4, "maxLength": 40 },
         "checkOutTime": { "type": "string", "maxLength": 40 },
-        "checkInMethod": { "type": "string", "enum": ["qr", "mobile_otp", "id_card", "manual"] },
+        "checkInMethod": { "type": "string", "enum": ["gps", "qr", "mobile_otp", "id_card", "manual"] },
+        "gpsVerified": { "type": "boolean" },
+        "gpsLat": { "type": "number" },
+        "gpsLng": { "type": "number" },
+        "distanceMeters": { "type": "number" },
+        "checkOutLat": { "type": "number" },
+        "checkOutLng": { "type": "number" },
+        "checkOutDistanceMeters": { "type": "number" },
         "staffId": { "type": "string", "maxLength": 128 },
         "staffName": { "type": "string", "maxLength": 120 },
         "reason": { "type": "string", "maxLength": 240 },
@@ -362,9 +433,93 @@
       },
       "required": ["attendanceId", "clientId", "userId", "clientName", "dateKey", "checkInTime", "status", "verifiedBy", "qrVerified", "createdAt", "updatedAt"]
     },
+    "LeavePermissionRequest": {
+      "title": "LeavePermissionRequest",
+      "description": "Client leave, permission, membership hold/extension, and Staff leave/permission requests.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "requesterRole": { "type": "string", "enum": ["client", "staff"] },
+        "requesterUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "requesterProfileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "requesterCode": { "type": "string", "maxLength": 64 },
+        "requestType": { "type": "string", "enum": ["client_leave", "client_permission", "membership_hold", "membership_extension", "staff_leave", "staff_permission"] },
+        "fromDate": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "toDate": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "durationLabel": { "type": "string", "maxLength": 80 },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 600 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminRemarks": { "type": "string", "maxLength": 400 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "requesterRole", "requesterUserId", "requesterProfileId", "requesterName", "requestType", "fromDate", "toDate", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "ReviewComplaint": {
+      "title": "ReviewComplaint",
+      "description": "Client reviews and complaints with Admin reply/status management and Staff view-only visibility.",
+      "type": "object",
+      "properties": {
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["review", "complaint"] },
+        "rating": { "type": "number" },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 3, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "in_review", "resolved"] },
+        "adminReply": { "type": "string", "maxLength": 800 },
+        "repliedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemId", "clientId", "userId", "clientName", "type", "subject", "message", "status", "createdAt", "updatedAt"]
+    },
+    "WorkoutBatch": {
+      "title": "WorkoutBatch",
+      "description": "Flexible multi-member workout batch for group sessions (2, 10, 20+ members).",
+      "type": "object",
+      "properties": {
+        "batchId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "scheduleTime": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "participantIds": { "type": "array" },
+        "participantNames": { "type": "array" },
+        "coachUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "coachName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["batchId", "title", "category", "scheduleTime", "participantIds", "participantNames", "coachUserId", "coachName", "status", "createdAt", "updatedAt"]
+    },
+    "WorkoutSession": {
+      "title": "WorkoutSession",
+      "description": "Completed workout batch session attendance and summary.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "batchId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "batchTitle": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "dateKey": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "presentClientIds": { "type": "array" },
+        "presentClientNames": { "type": "array" },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "conductedByUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "conductedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "batchId", "batchTitle", "dateKey", "presentClientIds", "presentClientNames", "summary", "conductedByUserId", "conductedByName", "createdAt"]
+    },
     "AuditLog": {
       "title": "AuditLog",
-      "description": "Tamper-evident append-only audit trail for entry attempts, activations, card lifecycle, and staff actions.",
+      "description": "Tamper-evident append-only audit trail including medical views, check-ins, and admin actions.",
       "type": "object",
       "properties": {
         "logId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -384,7 +539,7 @@
     },
     "WorkoutPlan": {
       "title": "WorkoutPlan",
-      "description": "Trainer workout routine assigned to a member.",
+      "description": "Workout routine assigned to a member.",
       "type": "object",
       "properties": {
         "planId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -425,7 +580,7 @@
     },
     "FitnessProgress": {
       "title": "FitnessProgress",
-      "description": "Member weight, BMI, measurements, and workout completion logs.",
+      "description": "Member weight, BMI, and measurements logs.",
       "type": "object",
       "properties": {
         "progressId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -471,13 +626,13 @@
     },
     "Notification": {
       "title": "Notification",
-      "description": "Automated and admin-sent member/staff notifications.",
+      "description": "Targeted notifications for clients, staff/trainers, and all members.",
       "type": "object",
       "properties": {
         "notificationId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "targetUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "targetRole": { "type": "string", "enum": ["all", "admin", "staff", "trainer", "client"] },
-        "category": { "type": "string", "enum": ["registration", "agreement", "id_card", "expiry", "payment_success", "payment_pending", "attendance", "workout", "follow_up", "renewal", "announcement"] },
+        "category": { "type": "string", "enum": ["registration", "agreement", "id_card", "expiry", "payment_success", "payment_pending", "attendance", "workout", "follow_up", "renewal", "leave", "complaint", "announcement"] },
         "title": { "type": "string", "minLength": 1, "maxLength": 140 },
         "message": { "type": "string", "minLength": 1, "maxLength": 500 },
         "isRead": { "type": "boolean" },
@@ -488,13 +643,14 @@
     },
     "StaffAttendance": {
       "title": "StaffAttendance",
-      "description": "Staff shift and leave records.",
+      "description": "Staff and Trainer shift check-in/out working hours and leave records.",
       "type": "object",
       "properties": {
         "recordId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "staffId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "staffName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "designation": { "type": "string", "maxLength": 80 },
         "dateKey": { "type": "string", "minLength": 8, "maxLength": 20 },
         "recordType": { "type": "string", "enum": ["shift", "leave"] },
         "checkInTime": { "type": "string", "maxLength": 40 },
@@ -502,6 +658,8 @@
         "hoursWorked": { "type": "number" },
         "leaveReason": { "type": "string", "maxLength": 240 },
         "status": { "type": "string", "enum": ["present", "checked_out", "on_leave"] },
+        "correctedByAdmin": { "type": "string", "maxLength": 128 },
+        "correctionReason": { "type": "string", "maxLength": 240 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -509,7 +667,7 @@
     },
     "TrainerAttendance": {
       "title": "TrainerAttendance",
-      "description": "Trainer check-in/out and shift hours.",
+      "description": "Legacy trainer attendance logs.",
       "type": "object",
       "properties": {
         "recordId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -528,7 +686,7 @@
     },
     "Expense": {
       "title": "Expense",
-      "description": "Gym expense record.",
+      "description": "Daily gym expense record managed by Admin.",
       "type": "object",
       "properties": {
         "expenseId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -538,18 +696,80 @@
         "dateKey": { "type": "string", "minLength": 8, "maxLength": 20 },
         "notes": { "type": "string", "maxLength": 300 },
         "recordedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["expenseId", "title", "category", "amount", "dateKey", "recordedBy", "createdAt"]
     },
+    "RevenueRecord": {
+      "title": "RevenueRecord",
+      "description": "Manual or supplemental gym revenue record managed by Admin.",
+      "type": "object",
+      "properties": {
+        "revenueId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 60 },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "upi", "card", "razorpay_online"] },
+        "dateKey": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "recordedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["revenueId", "title", "category", "amount", "dateKey", "recordedBy", "createdAt"]
+    },
+    "FinancialAuditLog": {
+      "title": "FinancialAuditLog",
+      "description": "Immutable Admin audit log tracking every create/update/delete on revenue or expenses.",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entityType": { "type": "string", "enum": ["expense", "revenue"] },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "enum": ["create", "update", "delete"] },
+        "previousAmount": { "type": "number" },
+        "newAmount": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "dateKey": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "timeIST": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "entityType", "entityId", "action", "title", "reason", "actorId", "actorEmail", "dateKey", "timeIST", "createdAt"]
+    },
+    "RegistryLock": {
+      "title": "RegistryLock",
+      "description": "Hashed email and mobile uniqueness lock preventing duplicate accounts.",
+      "type": "object",
+      "properties": {
+        "lockKey": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["email", "mobile"] },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lockKey", "kind", "uid", "createdAt"]
+    },
     "AppSettings": {
       "title": "AppSettings",
-      "description": "Global HIGH FITNESS configuration.",
+      "description": "Global HiveFitness configuration including GPS gym perimeter, payment details, and weight window.",
       "type": "object",
       "properties": {
         "settingId": { "type": "string", "minLength": 1, "maxLength": 64 },
         "gymName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "logoUrl": { "type": "string", "maxLength": 600 },
+        "gymAddress": { "type": "string", "maxLength": 300 },
+        "gymLat": { "type": "number" },
+        "gymLng": { "type": "number" },
+        "gymRadiusMeters": { "type": "number" },
+        "morningWeightStartHour": { "type": "number" },
+        "morningWeightEndHour": { "type": "number" },
+        "upiId": { "type": "string", "maxLength": 120 },
+        "upiMerchantName": { "type": "string", "maxLength": 120 },
+        "paymentGatewayEnabled": { "type": "boolean" },
+        "gatewayProviderLabel": { "type": "string", "maxLength": 80 },
         "hiveAppDiscountPercent": { "type": "number" },
         "currencyCode": { "type": "string", "minLength": 3, "maxLength": 8 },
         "expiryReminderDays": { "type": "number" },
@@ -566,27 +786,38 @@
   "firestore": {
     "/admins/{uid}": { "schema": { "$ref": "#/entities/Admin" }, "description": "Admin role grants." },
     "/users/{uid}": { "schema": { "$ref": "#/entities/User" }, "description": "Authenticated user accounts and roles." },
-    "/role_invites/{inviteId}": { "schema": { "$ref": "#/entities/RoleInvite" }, "description": "Admin-issued staff and trainer role invitations." },
+    "/role_invites/{inviteId}": { "schema": { "$ref": "#/entities/RoleInvite" }, "description": "Admin-issued staff and trainer role records." },
     "/clients/{clientId}": { "schema": { "$ref": "#/entities/Client" }, "description": "Member profiles and activation states." },
-    "/medical_records/{clientId}": { "schema": { "$ref": "#/entities/MedicalRecord" }, "description": "Restricted member medical records." },
-    "/staff/{staffId}": { "schema": { "$ref": "#/entities/Staff" }, "description": "Reception staff profiles and permissions." },
-    "/trainers/{trainerId}": { "schema": { "$ref": "#/entities/Trainer" }, "description": "Trainer profiles and schedules." },
-    "/membership_plans/{planId}": { "schema": { "$ref": "#/entities/MembershipPlan" }, "description": "Monthly, Quarterly, and Half-Yearly plans." },
+    "/client_roster/{clientId}": { "schema": { "$ref": "#/entities/ClientRoster" }, "description": "Privacy-filtered common client list for Staff/Trainer portal." },
+    "/medical_records/{clientId}": { "schema": { "$ref": "#/entities/MedicalRecord" }, "description": "Restricted 10-question member medical records." },
+    "/daily_weights/{entryId}": { "schema": { "$ref": "#/entities/DailyWeightEntry" }, "description": "Immutable daily check-in and check-out weight logs." },
+    "/weight_corrections/{correctionId}": { "schema": { "$ref": "#/entities/WeightCorrection" }, "description": "Audited Admin weight correction entries." },
+    "/staff/{staffId}": { "schema": { "$ref": "#/entities/Staff" }, "description": "Staff & Trainer accounts and permissions." },
+    "/trainers/{trainerId}": { "schema": { "$ref": "#/entities/Trainer" }, "description": "Legacy trainer profiles." },
+    "/membership_plans/{planId}": { "schema": { "$ref": "#/entities/MembershipPlan" }, "description": "Monthly, Quarterly, Half-Yearly, and Yearly plans." },
+    "/discount_offers/{offerId}": { "schema": { "$ref": "#/entities/DiscountOffer" }, "description": "Promo codes and festival discount offers." },
     "/memberships/{membershipId}": { "schema": { "$ref": "#/entities/Membership" }, "description": "Member subscriptions." },
     "/payments/{paymentId}": { "schema": { "$ref": "#/entities/Payment" }, "description": "Payment records and receipts." },
-    "/agreement_versions/{agreementId}": { "schema": { "$ref": "#/entities/AgreementVersion" }, "description": "Versioned HIGH FITNESS membership agreements." },
+    "/agreement_versions/{agreementId}": { "schema": { "$ref": "#/entities/AgreementVersion" }, "description": "Versioned HiveFitness agreements." },
     "/agreement_acceptances/{acceptanceId}": { "schema": { "$ref": "#/entities/AgreementAcceptance" }, "description": "Immutable digital agreement acceptance records." },
     "/physical_id_cards/{cardId}": { "schema": { "$ref": "#/entities/PhysicalIdCard" }, "description": "Physical gym membership ID cards." },
-    "/attendance/{attendanceId}": { "schema": { "$ref": "#/entities/Attendance" }, "description": "Verified member check-in records." },
-    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable tamper-evident audit logs." },
-    "/workout_plans/{planId}": { "schema": { "$ref": "#/entities/WorkoutPlan" }, "description": "Trainer workout plans." },
+    "/attendance/{attendanceId}": { "schema": { "$ref": "#/entities/Attendance" }, "description": "GPS and reception verified member check-in/out records." },
+    "/leave_permission_requests/{requestId}": { "schema": { "$ref": "#/entities/LeavePermissionRequest" }, "description": "Client & Staff leave, permission, hold, and extension requests." },
+    "/reviews_complaints/{itemId}": { "schema": { "$ref": "#/entities/ReviewComplaint" }, "description": "Member reviews and complaints." },
+    "/workout_batches/{batchId}": { "schema": { "$ref": "#/entities/WorkoutBatch" }, "description": "Flexible group workout batches." },
+    "/workout_sessions/{sessionId}": { "schema": { "$ref": "#/entities/WorkoutSession" }, "description": "Completed workout batch sessions." },
+    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable audit logs." },
+    "/workout_plans/{planId}": { "schema": { "$ref": "#/entities/WorkoutPlan" }, "description": "Workout plans." },
     "/workout_videos/{videoId}": { "schema": { "$ref": "#/entities/WorkoutVideo" }, "description": "Workout video library." },
     "/fitness_progress/{progressId}": { "schema": { "$ref": "#/entities/FitnessProgress" }, "description": "Member fitness progress logs." },
     "/follow_ups/{followUpId}": { "schema": { "$ref": "#/entities/FollowUp" }, "description": "Customer follow-ups and reminders." },
     "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Member and staff notifications." },
-    "/staff_attendance/{recordId}": { "schema": { "$ref": "#/entities/StaffAttendance" }, "description": "Staff attendance and leave logs." },
-    "/trainer_attendance/{recordId}": { "schema": { "$ref": "#/entities/TrainerAttendance" }, "description": "Trainer attendance and hours." },
+    "/staff_attendance/{recordId}": { "schema": { "$ref": "#/entities/StaffAttendance" }, "description": "Staff/Trainer attendance and working hours." },
+    "/trainer_attendance/{recordId}": { "schema": { "$ref": "#/entities/TrainerAttendance" }, "description": "Legacy trainer attendance logs." },
     "/expenses/{expenseId}": { "schema": { "$ref": "#/entities/Expense" }, "description": "Gym expense records." },
+    "/revenue_records/{revenueId}": { "schema": { "$ref": "#/entities/RevenueRecord" }, "description": "Supplemental revenue ledger." },
+    "/financial_audit_logs/{auditId}": { "schema": { "$ref": "#/entities/FinancialAuditLog" }, "description": "Immutable financial mutation audit trail." },
+    "/registry_locks/{lockKey}": { "schema": { "$ref": "#/entities/RegistryLock" }, "description": "Hashed email and mobile uniqueness locks." },
     "/app_settings/{settingId}": { "schema": { "$ref": "#/entities/AppSettings" }, "description": "Global application settings." }
   }
 }

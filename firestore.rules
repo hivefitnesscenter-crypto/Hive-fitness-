@@ -51,24 +51,28 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
-    function isActiveRole(roleName) {
+    function isStaff() {
       return hasUserDoc() &&
         ('role' in userDoc().data) &&
         ('status' in userDoc().data) &&
-        userDoc().data.role == roleName &&
+        userDoc().data.role in ['staff', 'trainer'] &&
         userDoc().data.status == 'active';
     }
 
-    function isStaff() {
-      return isActiveRole('staff');
-    }
-
     function isTrainer() {
-      return isActiveRole('trainer');
+      return hasUserDoc() &&
+        ('role' in userDoc().data) &&
+        ('status' in userDoc().data) &&
+        userDoc().data.role == 'trainer' &&
+        userDoc().data.status == 'active';
     }
 
     function staffHasPerm(perm) {
       return isStaff() && ('permissions' in userDoc().data) && (perm in userDoc().data.permissions);
+    }
+
+    function staffHasMedicalAccess() {
+      return isStaff() && ('canViewMedicalHistory' in userDoc().data) && userDoc().data.canViewMedicalHistory == true;
     }
 
     function isStr(val, minLen, maxLen) {
@@ -87,8 +91,16 @@ service cloud.firestore {
       return (val is int || val is float) && val >= minVal && val <= maxVal;
     }
 
+    function isOptNum(data, key, minVal, maxVal) {
+      return !(key in data) || isNum(data[key], minVal, maxVal);
+    }
+
     function isValidStringList(listVal, maxLen) {
       return listVal is list && listVal.size() <= maxLen && (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    function isOptStringList(data, key, maxLen) {
+      return !(key in data) || isValidStringList(data[key], maxLen);
     }
 
     // --- Pillar 2: Entity Validation Blueprints ---
@@ -102,13 +114,23 @@ service cloud.firestore {
 
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'permissions', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'status', 'permissions', 'inviteId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'role', 'status', 'permissions',
+          'designation', 'staffIdCode', 'canViewMedicalHistory', 'mobile',
+          'mobileVerified', 'passwordResetRequired', 'inviteId', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.uid) &&
         isStr(data.email, 3, 160) &&
         isStr(data.displayName, 1, 120) &&
         data.role in ['admin', 'staff', 'trainer', 'client'] &&
         data.status in ['active', 'suspended'] &&
-        isValidStringList(data.permissions, 20) &&
+        isValidStringList(data.permissions, 25) &&
+        isOptStr(data, 'designation', 80) &&
+        isOptStr(data, 'staffIdCode', 64) &&
+        isOptBool(data, 'canViewMedicalHistory') &&
+        isOptStr(data, 'mobile', 30) &&
+        isOptBool(data, 'mobileVerified') &&
+        isOptBool(data, 'passwordResetRequired') &&
         isOptStr(data, 'inviteId', 128) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -116,12 +138,18 @@ service cloud.firestore {
 
     function isValidRoleInvite(data) {
       return data.keys().hasAll(['inviteId', 'email', 'fullName', 'role', 'permissions', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['inviteId', 'email', 'fullName', 'role', 'permissions', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'inviteId', 'email', 'fullName', 'role', 'designation', 'staffIdCode',
+          'canViewMedicalHistory', 'permissions', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.inviteId) &&
         isStr(data.email, 3, 160) &&
         isStr(data.fullName, 1, 120) &&
         data.role in ['staff', 'trainer'] &&
-        isValidStringList(data.permissions, 20) &&
+        isOptStr(data, 'designation', 80) &&
+        isOptStr(data, 'staffIdCode', 64) &&
+        isOptBool(data, 'canViewMedicalHistory') &&
+        isValidStringList(data.permissions, 25) &&
         data.status in ['pending', 'claimed', 'revoked'] &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
@@ -133,9 +161,10 @@ service cloud.firestore {
         data.keys().hasOnly([
           'clientId', 'memberCode', 'userId', 'fullName', 'dateOfBirth', 'gender', 'mobile', 'email', 'address',
           'emergencyContactName', 'emergencyContactPhone', 'isMinor', 'guardianName', 'guardianPhone', 'guardianRelation',
-          'photoUrl', 'heightCm', 'weightKg', 'fitnessGoal', 'healthDeclarationSummary',
+          'photoUrl', 'heightCm', 'weightKg', 'startingWeightKg', 'currentWeightKg', 'fitnessGoal', 'healthDeclarationSummary',
           'assignedTrainerId', 'assignedTrainerEmail', 'assignedTrainerName',
-          'qrCodeToken', 'qrActive', 'mobileVerificationActive', 'agreementAccepted',
+          'qrCodeToken', 'qrActive', 'mobileVerificationActive', 'mobileVerified', 'emailVerified',
+          'medicalCompleted', 'termsAccepted', 'termsAcceptedAt', 'termsVersion', 'agreementAccepted',
           'acceptedAgreementId', 'acceptedAgreementVersion', 'agreementAcceptedAt', 'entryAccessActive',
           'currentPlanName', 'membershipStartDate', 'membershipExpiryDate', 'paymentStatus',
           'membershipStatus', 'createdAt', 'updatedAt'
@@ -158,6 +187,8 @@ service cloud.firestore {
         isOptStr(data, 'photoUrl', 600) &&
         isNum(data.heightCm, 30, 300) &&
         isNum(data.weightKg, 10, 400) &&
+        isOptNum(data, 'startingWeightKg', 10, 400) &&
+        isOptNum(data, 'currentWeightKg', 10, 400) &&
         isStr(data.fitnessGoal, 0, 200) &&
         isOptStr(data, 'healthDeclarationSummary', 600) &&
         isOptStr(data, 'assignedTrainerId', 128) &&
@@ -166,6 +197,12 @@ service cloud.firestore {
         isStr(data.qrCodeToken, 0, 256) &&
         isOptBool(data, 'qrActive') &&
         isOptBool(data, 'mobileVerificationActive') &&
+        isOptBool(data, 'mobileVerified') &&
+        isOptBool(data, 'emailVerified') &&
+        isOptBool(data, 'medicalCompleted') &&
+        isOptBool(data, 'termsAccepted') &&
+        isOptStr(data, 'termsAcceptedAt', 64) &&
+        isOptStr(data, 'termsVersion', 40) &&
         isOptBool(data, 'agreementAccepted') &&
         isOptStr(data, 'acceptedAgreementId', 128) &&
         isOptStr(data, 'acceptedAgreementVersion', 40) &&
@@ -180,12 +217,38 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidClientRoster(data) {
+      return data.keys().hasAll(['clientId', 'memberCode', 'userId', 'fullName', 'startingWeightKg', 'currentWeightKg', 'attendanceStatus', 'leaveStatus', 'membershipStatus', 'updatedAt']) &&
+        data.keys().hasOnly(['clientId', 'memberCode', 'userId', 'fullName', 'startingWeightKg', 'currentWeightKg', 'lastWeightDateKey', 'attendanceStatus', 'leaveStatus', 'membershipStatus', 'updatedAt']) &&
+        isValidId(data.clientId) &&
+        isStr(data.memberCode, 1, 64) &&
+        isValidId(data.userId) &&
+        isStr(data.fullName, 1, 120) &&
+        isNum(data.startingWeightKg, 10, 400) &&
+        isNum(data.currentWeightKg, 10, 400) &&
+        isOptStr(data, 'lastWeightDateKey', 20) &&
+        data.attendanceStatus in ['checked_in', 'checked_out', 'none'] &&
+        data.leaveStatus in ['active', 'on_leave', 'on_hold', 'pending_request'] &&
+        data.membershipStatus in ['active', 'expired', 'pending', 'frozen', 'cancelled', 'suspended'] &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidMedicalRecord(data) {
       return data.keys().hasAll(['clientId', 'userId', 'medicalHistory', 'cardiovascularConditions', 'bloodPressure', 'diabetes', 'asthma', 'thyroidConditions', 'pcos', 'previousInjuries', 'allergies', 'updatedBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['clientId', 'userId', 'assignedTrainerEmail', 'medicalHistory', 'cardiovascularConditions', 'bloodPressure', 'diabetes', 'asthma', 'thyroidConditions', 'pcos', 'previousInjuries', 'allergies', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'clientId', 'userId', 'assignedTrainerEmail', 'heightCm', 'startingWeightKg',
+          'questionnaireAnswers', 'questionnaireDetails',
+          'medicalHistory', 'cardiovascularConditions', 'bloodPressure', 'diabetes',
+          'asthma', 'thyroidConditions', 'pcos', 'previousInjuries', 'allergies',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.clientId) &&
         isStr(data.userId, 0, 128) &&
         isOptStr(data, 'assignedTrainerEmail', 160) &&
+        isOptNum(data, 'heightCm', 30, 300) &&
+        isOptNum(data, 'startingWeightKg', 10, 400) &&
+        isOptStringList(data, 'questionnaireAnswers', 12) &&
+        isOptStringList(data, 'questionnaireDetails', 12) &&
         isStr(data.medicalHistory, 0, 1000) &&
         isStr(data.cardiovascularConditions, 0, 400) &&
         isStr(data.bloodPressure, 0, 60) &&
@@ -200,16 +263,52 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidDailyWeightEntry(data) {
+      return data.keys().hasAll(['entryId', 'clientId', 'userId', 'clientName', 'dateKey', 'slot', 'weightKg', 'recordedTimeIST', 'serverTimestampUtc', 'createdAt']) &&
+        data.keys().hasOnly(['entryId', 'clientId', 'userId', 'clientName', 'dateKey', 'slot', 'weightKg', 'recordedTimeIST', 'serverTimestampUtc', 'notes', 'createdAt']) &&
+        isValidId(data.entryId) &&
+        isValidId(data.clientId) &&
+        isValidId(data.userId) &&
+        isStr(data.clientName, 1, 120) &&
+        isStr(data.dateKey, 8, 20) &&
+        data.slot in ['check_in', 'check_out'] &&
+        isNum(data.weightKg, 15, 350) &&
+        isStr(data.recordedTimeIST, 4, 40) &&
+        isStr(data.serverTimestampUtc, 10, 64) &&
+        isOptStr(data, 'notes', 300) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWeightCorrection(data) {
+      return data.keys().hasAll(['correctionId', 'originalEntryId', 'clientId', 'clientUserId', 'dateKey', 'slot', 'previousWeightKg', 'correctedWeightKg', 'reason', 'correctedBy', 'correctedByName', 'createdAt']) &&
+        data.keys().hasOnly(['correctionId', 'originalEntryId', 'clientId', 'clientUserId', 'dateKey', 'slot', 'previousWeightKg', 'correctedWeightKg', 'reason', 'correctedBy', 'correctedByName', 'createdAt']) &&
+        isValidId(data.correctionId) &&
+        isValidId(data.originalEntryId) &&
+        isValidId(data.clientId) &&
+        isValidId(data.clientUserId) &&
+        isStr(data.dateKey, 8, 20) &&
+        data.slot in ['check_in', 'check_out'] &&
+        isNum(data.previousWeightKg, 15, 350) &&
+        isNum(data.correctedWeightKg, 15, 350) &&
+        isStr(data.reason, 3, 300) &&
+        isValidId(data.correctedBy) &&
+        isStr(data.correctedByName, 1, 120) &&
+        data.createdAt is timestamp;
+    }
+
     function isValidStaff(data) {
       return data.keys().hasAll(['staffId', 'fullName', 'email', 'mobile', 'designation', 'permissions', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['staffId', 'userId', 'fullName', 'email', 'mobile', 'designation', 'permissions', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['staffId', 'staffIdCode', 'userId', 'fullName', 'email', 'mobile', 'designation', 'canViewMedicalHistory', 'passwordResetRequired', 'permissions', 'status', 'createdAt', 'updatedAt']) &&
         isValidId(data.staffId) &&
+        isOptStr(data, 'staffIdCode', 64) &&
         isOptStr(data, 'userId', 128) &&
         isStr(data.fullName, 1, 120) &&
         isStr(data.email, 3, 160) &&
         isStr(data.mobile, 0, 30) &&
         isStr(data.designation, 1, 80) &&
-        isValidStringList(data.permissions, 20) &&
+        isOptBool(data, 'canViewMedicalHistory') &&
+        isOptBool(data, 'passwordResetRequired') &&
+        isValidStringList(data.permissions, 25) &&
         data.status in ['active', 'inactive'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -233,15 +332,36 @@ service cloud.firestore {
 
     function isValidMembershipPlan(data) {
       return data.keys().hasAll(['planId', 'name', 'durationType', 'durationDays', 'price', 'description', 'hiveAppDiscountEligible', 'isActive', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['planId', 'name', 'durationType', 'durationDays', 'price', 'description', 'hiveAppDiscountEligible', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['planId', 'name', 'durationType', 'durationDays', 'price', 'originalPrice', 'discountPercent', 'offerLabel', 'benefits', 'description', 'hiveAppDiscountEligible', 'isActive', 'createdAt', 'updatedAt']) &&
         isValidId(data.planId) &&
         isStr(data.name, 1, 100) &&
-        data.durationType in ['monthly', 'three_month', 'six_month'] &&
-        isNum(data.durationDays, 1, 365) &&
+        data.durationType in ['monthly', 'three_month', 'six_month', 'yearly'] &&
+        isNum(data.durationDays, 1, 366) &&
         isNum(data.price, 0, 1000000) &&
+        isOptNum(data, 'originalPrice', 0, 1000000) &&
+        isOptNum(data, 'discountPercent', 0, 100) &&
+        isOptStr(data, 'offerLabel', 80) &&
+        isOptStringList(data, 'benefits', 12) &&
         isStr(data.description, 0, 300) &&
         data.hiveAppDiscountEligible is bool &&
         data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDiscountOffer(data) {
+      return data.keys().hasAll(['offerId', 'code', 'title', 'description', 'discountPercent', 'validFrom', 'validTo', 'applicablePlanIds', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['offerId', 'code', 'title', 'description', 'discountPercent', 'validFrom', 'validTo', 'applicablePlanIds', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.offerId) &&
+        isStr(data.code, 2, 40) &&
+        isStr(data.title, 2, 120) &&
+        isStr(data.description, 0, 300) &&
+        isNum(data.discountPercent, 1, 90) &&
+        isStr(data.validFrom, 4, 30) &&
+        isStr(data.validTo, 4, 30) &&
+        isValidStringList(data.applicablePlanIds, 10) &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -271,7 +391,7 @@ service cloud.firestore {
 
     function isValidPayment(data) {
       return data.keys().hasAll(['paymentId', 'receiptNumber', 'clientId', 'userId', 'clientName', 'paymentMethod', 'originalAmount', 'discountPercent', 'discountAmount', 'finalAmount', 'paidAmount', 'balanceAfter', 'status', 'hiveAppDiscountApplied', 'recordedBy', 'dateKey', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['paymentId', 'receiptNumber', 'transactionRef', 'membershipId', 'clientId', 'memberCode', 'userId', 'clientName', 'paymentMethod', 'originalAmount', 'discountPercent', 'discountAmount', 'finalAmount', 'paidAmount', 'balanceAfter', 'status', 'hiveAppDiscountApplied', 'razorpayOrderId', 'razorpayPaymentId', 'notes', 'recordedBy', 'dateKey', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['paymentId', 'receiptNumber', 'transactionRef', 'membershipId', 'clientId', 'memberCode', 'userId', 'clientName', 'paymentMethod', 'originalAmount', 'discountPercent', 'discountAmount', 'finalAmount', 'paidAmount', 'balanceAfter', 'status', 'hiveAppDiscountApplied', 'promoCode', 'razorpayOrderId', 'razorpayPaymentId', 'notes', 'recordedBy', 'dateKey', 'createdAt', 'updatedAt']) &&
         isValidId(data.paymentId) &&
         isStr(data.receiptNumber, 3, 64) &&
         isOptStr(data, 'transactionRef', 128) &&
@@ -280,15 +400,16 @@ service cloud.firestore {
         isOptStr(data, 'memberCode', 64) &&
         isStr(data.userId, 0, 128) &&
         isStr(data.clientName, 1, 120) &&
-        data.paymentMethod in ['cash', 'upi', 'razorpay_online'] &&
+        data.paymentMethod in ['cash', 'upi', 'card', 'razorpay_online'] &&
         isNum(data.originalAmount, 0, 1000000) &&
         isNum(data.discountPercent, 0, 100) &&
         isNum(data.discountAmount, 0, 1000000) &&
         isNum(data.finalAmount, 0, 1000000) &&
         isNum(data.paidAmount, 0, 1000000) &&
         isNum(data.balanceAfter, 0, 1000000) &&
-        data.status in ['completed', 'pending', 'refunded'] &&
+        data.status in ['completed', 'pending', 'failed', 'refunded'] &&
         data.hiveAppDiscountApplied is bool &&
+        isOptStr(data, 'promoCode', 40) &&
         isOptStr(data, 'razorpayOrderId', 128) &&
         isOptStr(data, 'razorpayPaymentId', 128) &&
         isOptStr(data, 'notes', 300) &&
@@ -304,7 +425,7 @@ service cloud.firestore {
         isValidId(data.agreementId) &&
         isStr(data.version, 2, 40) &&
         isStr(data.title, 3, 160) &&
-        isStr(data.content, 50, 12000) &&
+        isStr(data.content, 50, 16000) &&
         data.requiresReacceptance is bool &&
         data.isActive is bool &&
         isValidId(data.createdBy) &&
@@ -323,7 +444,7 @@ service cloud.firestore {
         isStr(data.membershipPlan, 1, 120) &&
         isValidId(data.agreementId) &&
         isStr(data.agreementVersion, 2, 40) &&
-        isStr(data.agreementSnapshot, 50, 12000) &&
+        isStr(data.agreementSnapshot, 50, 16000) &&
         data.acceptanceStatus == 'accepted' &&
         isStr(data.acceptanceDateIST, 4, 40) &&
         isStr(data.acceptanceTimeIST, 4, 40) &&
@@ -357,7 +478,12 @@ service cloud.firestore {
 
     function isValidAttendance(data) {
       return data.keys().hasAll(['attendanceId', 'clientId', 'userId', 'clientName', 'dateKey', 'checkInTime', 'status', 'verifiedBy', 'qrVerified', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['attendanceId', 'clientId', 'memberCode', 'userId', 'clientName', 'dateKey', 'checkInTime', 'checkOutTime', 'checkInMethod', 'staffId', 'staffName', 'reason', 'resultStatus', 'status', 'verifiedBy', 'qrVerified', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'attendanceId', 'clientId', 'memberCode', 'userId', 'clientName', 'dateKey', 'checkInTime', 'checkOutTime',
+          'checkInMethod', 'gpsVerified', 'gpsLat', 'gpsLng', 'distanceMeters',
+          'checkOutLat', 'checkOutLng', 'checkOutDistanceMeters',
+          'staffId', 'staffName', 'reason', 'resultStatus', 'status', 'verifiedBy', 'qrVerified', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.attendanceId) &&
         isValidId(data.clientId) &&
         isOptStr(data, 'memberCode', 64) &&
@@ -366,7 +492,14 @@ service cloud.firestore {
         isStr(data.dateKey, 8, 20) &&
         isStr(data.checkInTime, 4, 40) &&
         isOptStr(data, 'checkOutTime', 40) &&
-        (!('checkInMethod' in data) || data.checkInMethod in ['qr', 'mobile_otp', 'id_card', 'manual']) &&
+        (!('checkInMethod' in data) || data.checkInMethod in ['gps', 'qr', 'mobile_otp', 'id_card', 'manual']) &&
+        isOptBool(data, 'gpsVerified') &&
+        isOptNum(data, 'gpsLat', -90, 90) &&
+        isOptNum(data, 'gpsLng', -180, 180) &&
+        isOptNum(data, 'distanceMeters', 0, 100000) &&
+        isOptNum(data, 'checkOutLat', -90, 90) &&
+        isOptNum(data, 'checkOutLng', -180, 180) &&
+        isOptNum(data, 'checkOutDistanceMeters', 0, 100000) &&
         isOptStr(data, 'staffId', 128) &&
         isOptStr(data, 'staffName', 120) &&
         isOptStr(data, 'reason', 240) &&
@@ -376,6 +509,78 @@ service cloud.firestore {
         data.qrVerified is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidLeavePermissionRequest(data) {
+      return data.keys().hasAll(['requestId', 'requesterRole', 'requesterUserId', 'requesterProfileId', 'requesterName', 'requestType', 'fromDate', 'toDate', 'reason', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['requestId', 'requesterRole', 'requesterUserId', 'requesterProfileId', 'requesterName', 'requesterCode', 'requestType', 'fromDate', 'toDate', 'durationLabel', 'reason', 'status', 'adminRemarks', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt']) &&
+        isValidId(data.requestId) &&
+        data.requesterRole in ['client', 'staff'] &&
+        isValidId(data.requesterUserId) &&
+        isValidId(data.requesterProfileId) &&
+        isStr(data.requesterName, 1, 120) &&
+        isOptStr(data, 'requesterCode', 64) &&
+        data.requestType in ['client_leave', 'client_permission', 'membership_hold', 'membership_extension', 'staff_leave', 'staff_permission'] &&
+        isStr(data.fromDate, 4, 30) &&
+        isStr(data.toDate, 4, 30) &&
+        isOptStr(data, 'durationLabel', 80) &&
+        isStr(data.reason, 3, 600) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        isOptStr(data, 'adminRemarks', 400) &&
+        isOptStr(data, 'reviewedBy', 128) &&
+        isOptStr(data, 'reviewedAt', 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReviewComplaint(data) {
+      return data.keys().hasAll(['itemId', 'clientId', 'userId', 'clientName', 'type', 'subject', 'message', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['itemId', 'clientId', 'userId', 'clientName', 'type', 'rating', 'subject', 'message', 'status', 'adminReply', 'repliedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.itemId) &&
+        isValidId(data.clientId) &&
+        isValidId(data.userId) &&
+        isStr(data.clientName, 1, 120) &&
+        data.type in ['review', 'complaint'] &&
+        isOptNum(data, 'rating', 1, 5) &&
+        isStr(data.subject, 2, 140) &&
+        isStr(data.message, 3, 1000) &&
+        data.status in ['open', 'in_review', 'resolved'] &&
+        isOptStr(data, 'adminReply', 800) &&
+        isOptStr(data, 'repliedBy', 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkoutBatch(data) {
+      return data.keys().hasAll(['batchId', 'title', 'category', 'scheduleTime', 'participantIds', 'participantNames', 'coachUserId', 'coachName', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['batchId', 'title', 'category', 'scheduleTime', 'participantIds', 'participantNames', 'coachUserId', 'coachName', 'notes', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.batchId) &&
+        isStr(data.title, 2, 140) &&
+        isStr(data.category, 2, 80) &&
+        isStr(data.scheduleTime, 2, 80) &&
+        isValidStringList(data.participantIds, 50) &&
+        isValidStringList(data.participantNames, 50) &&
+        isValidId(data.coachUserId) &&
+        isStr(data.coachName, 1, 120) &&
+        isOptStr(data, 'notes', 600) &&
+        data.status in ['active', 'archived'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkoutSession(data) {
+      return data.keys().hasAll(['sessionId', 'batchId', 'batchTitle', 'dateKey', 'presentClientIds', 'presentClientNames', 'summary', 'conductedByUserId', 'conductedByName', 'createdAt']) &&
+        data.keys().hasOnly(['sessionId', 'batchId', 'batchTitle', 'dateKey', 'presentClientIds', 'presentClientNames', 'summary', 'conductedByUserId', 'conductedByName', 'createdAt']) &&
+        isValidId(data.sessionId) &&
+        isValidId(data.batchId) &&
+        isStr(data.batchTitle, 2, 140) &&
+        isStr(data.dateKey, 8, 20) &&
+        isValidStringList(data.presentClientIds, 50) &&
+        isValidStringList(data.presentClientNames, 50) &&
+        isStr(data.summary, 2, 600) &&
+        isValidId(data.conductedByUserId) &&
+        isStr(data.conductedByName, 1, 120) &&
+        data.createdAt is timestamp;
     }
 
     function isValidAuditLog(data) {
@@ -476,7 +681,7 @@ service cloud.firestore {
         isValidId(data.notificationId) &&
         isStr(data.targetUserId, 1, 128) &&
         data.targetRole in ['all', 'admin', 'staff', 'trainer', 'client'] &&
-        data.category in ['registration', 'agreement', 'id_card', 'expiry', 'payment_success', 'payment_pending', 'attendance', 'workout', 'follow_up', 'renewal', 'announcement'] &&
+        data.category in ['registration', 'agreement', 'id_card', 'expiry', 'payment_success', 'payment_pending', 'attendance', 'workout', 'follow_up', 'renewal', 'leave', 'complaint', 'announcement'] &&
         isStr(data.title, 1, 140) &&
         isStr(data.message, 1, 500) &&
         data.isRead is bool &&
@@ -486,11 +691,12 @@ service cloud.firestore {
 
     function isValidStaffAttendance(data) {
       return data.keys().hasAll(['recordId', 'staffId', 'userId', 'staffName', 'dateKey', 'recordType', 'hoursWorked', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['recordId', 'staffId', 'userId', 'staffName', 'dateKey', 'recordType', 'checkInTime', 'checkOutTime', 'hoursWorked', 'leaveReason', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['recordId', 'staffId', 'userId', 'staffName', 'designation', 'dateKey', 'recordType', 'checkInTime', 'checkOutTime', 'hoursWorked', 'leaveReason', 'status', 'correctedByAdmin', 'correctionReason', 'createdAt', 'updatedAt']) &&
         isValidId(data.recordId) &&
         isValidId(data.staffId) &&
         isValidId(data.userId) &&
         isStr(data.staffName, 1, 120) &&
+        isOptStr(data, 'designation', 80) &&
         isStr(data.dateKey, 8, 20) &&
         data.recordType in ['shift', 'leave'] &&
         isOptStr(data, 'checkInTime', 40) &&
@@ -498,6 +704,8 @@ service cloud.firestore {
         isNum(data.hoursWorked, 0, 24) &&
         isOptStr(data, 'leaveReason', 240) &&
         data.status in ['present', 'checked_out', 'on_leave'] &&
+        isOptStr(data, 'correctedByAdmin', 128) &&
+        isOptStr(data, 'correctionReason', 240) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -520,7 +728,7 @@ service cloud.firestore {
 
     function isValidExpense(data) {
       return data.keys().hasAll(['expenseId', 'title', 'category', 'amount', 'dateKey', 'recordedBy', 'createdAt']) &&
-        data.keys().hasOnly(['expenseId', 'title', 'category', 'amount', 'dateKey', 'notes', 'recordedBy', 'createdAt']) &&
+        data.keys().hasOnly(['expenseId', 'title', 'category', 'amount', 'dateKey', 'notes', 'recordedBy', 'createdAt', 'updatedAt']) &&
         isValidId(data.expenseId) &&
         isStr(data.title, 1, 140) &&
         isStr(data.category, 1, 60) &&
@@ -528,15 +736,74 @@ service cloud.firestore {
         isStr(data.dateKey, 8, 20) &&
         isOptStr(data, 'notes', 300) &&
         isValidId(data.recordedBy) &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidRevenueRecord(data) {
+      return data.keys().hasAll(['revenueId', 'title', 'category', 'amount', 'dateKey', 'recordedBy', 'createdAt']) &&
+        data.keys().hasOnly(['revenueId', 'title', 'category', 'amount', 'paymentMethod', 'dateKey', 'notes', 'recordedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.revenueId) &&
+        isStr(data.title, 1, 140) &&
+        isStr(data.category, 1, 60) &&
+        isNum(data.amount, 0, 10000000) &&
+        (!('paymentMethod' in data) || data.paymentMethod in ['cash', 'upi', 'card', 'razorpay_online']) &&
+        isStr(data.dateKey, 8, 20) &&
+        isOptStr(data, 'notes', 300) &&
+        isValidId(data.recordedBy) &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidFinancialAuditLog(data) {
+      return data.keys().hasAll(['auditId', 'entityType', 'entityId', 'action', 'title', 'reason', 'actorId', 'actorEmail', 'dateKey', 'timeIST', 'createdAt']) &&
+        data.keys().hasOnly(['auditId', 'entityType', 'entityId', 'action', 'previousAmount', 'newAmount', 'title', 'reason', 'actorId', 'actorEmail', 'dateKey', 'timeIST', 'createdAt']) &&
+        isValidId(data.auditId) &&
+        data.entityType in ['expense', 'revenue'] &&
+        isValidId(data.entityId) &&
+        data.action in ['create', 'update', 'delete'] &&
+        isOptNum(data, 'previousAmount', 0, 10000000) &&
+        isOptNum(data, 'newAmount', 0, 10000000) &&
+        isStr(data.title, 1, 140) &&
+        isStr(data.reason, 2, 300) &&
+        isValidId(data.actorId) &&
+        isStr(data.actorEmail, 3, 160) &&
+        isStr(data.dateKey, 8, 20) &&
+        isStr(data.timeIST, 4, 40) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRegistryLock(data) {
+      return data.keys().hasAll(['lockKey', 'kind', 'uid', 'createdAt']) &&
+        data.keys().hasOnly(['lockKey', 'kind', 'uid', 'createdAt']) &&
+        isStr(data.lockKey, 4, 128) &&
+        data.kind in ['email', 'mobile'] &&
+        isValidId(data.uid) &&
         data.createdAt is timestamp;
     }
 
     function isValidAppSettings(data) {
       return data.keys().hasAll(['settingId', 'gymName', 'hiveAppDiscountPercent', 'currencyCode', 'expiryReminderDays', 'allowClientSelfRegistration', 'updatedBy', 'updatedAt']) &&
-        data.keys().hasOnly(['settingId', 'gymName', 'logoUrl', 'hiveAppDiscountPercent', 'currencyCode', 'expiryReminderDays', 'otpExpiryMinutes', 'otpMaxAttempts', 'activeAgreementVersion', 'allowClientSelfRegistration', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'settingId', 'gymName', 'logoUrl', 'gymAddress', 'gymLat', 'gymLng', 'gymRadiusMeters',
+          'morningWeightStartHour', 'morningWeightEndHour', 'upiId', 'upiMerchantName',
+          'paymentGatewayEnabled', 'gatewayProviderLabel', 'hiveAppDiscountPercent', 'currencyCode',
+          'expiryReminderDays', 'otpExpiryMinutes', 'otpMaxAttempts', 'activeAgreementVersion',
+          'allowClientSelfRegistration', 'updatedBy', 'updatedAt'
+        ]) &&
         isValidId(data.settingId) &&
         isStr(data.gymName, 1, 100) &&
         isOptStr(data, 'logoUrl', 600) &&
+        isOptStr(data, 'gymAddress', 300) &&
+        isOptNum(data, 'gymLat', -90, 90) &&
+        isOptNum(data, 'gymLng', -180, 180) &&
+        isOptNum(data, 'gymRadiusMeters', 5, 5000) &&
+        isOptNum(data, 'morningWeightStartHour', 0, 23) &&
+        isOptNum(data, 'morningWeightEndHour', 0, 23) &&
+        isOptStr(data, 'upiId', 120) &&
+        isOptStr(data, 'upiMerchantName', 120) &&
+        isOptBool(data, 'paymentGatewayEnabled') &&
+        isOptStr(data, 'gatewayProviderLabel', 80) &&
         isNum(data.hiveAppDiscountPercent, 0, 50) &&
         isStr(data.currencyCode, 3, 8) &&
         isNum(data.expiryReminderDays, 1, 90) &&
@@ -591,7 +858,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isAdmin() ||
-          (request.auth.uid == uid && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+          (request.auth.uid == uid && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'mobile', 'mobileVerified', 'passwordResetRequired', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(uid);
     }
@@ -620,21 +887,23 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(inviteId);
     }
 
-    // 4. Clients (Members)
+    // 4. Clients (Members) - PII restricted from unauthorized Staff/Trainers!
     match /clients/{clientId} {
       allow get: if isVerified() && isValidId(clientId) && (
         isAdmin() ||
-        isStaff() ||
+        staffHasPerm('clients') ||
+        staffHasPerm('memberships') ||
+        staffHasPerm('attendance') ||
+        staffHasPerm('id_cards') ||
         (resource == null && clientId == request.auth.uid) ||
-        (resource != null && (
-          (isTrainer() && resource.data.assignedTrainerEmail == request.auth.token.email) ||
-          resource.data.userId == request.auth.uid
-        ))
+        (resource != null && resource.data.userId == request.auth.uid)
       );
       allow list: if isVerified() && (
         isAdmin() ||
-        isStaff() ||
-        (isTrainer() && resource.data.assignedTrainerEmail == request.auth.token.email) ||
+        staffHasPerm('clients') ||
+        staffHasPerm('memberships') ||
+        staffHasPerm('attendance') ||
+        staffHasPerm('id_cards') ||
         resource.data.userId == request.auth.uid
       );
       allow create: if isVerified() && isValidId(clientId) && isValidClient(incoming()) &&
@@ -653,9 +922,10 @@ service cloud.firestore {
           (staffHasPerm('clients') && incoming().diff(existing()).affectedKeys().hasOnly([
             'memberCode', 'fullName', 'dateOfBirth', 'gender', 'mobile', 'email', 'address',
             'emergencyContactName', 'emergencyContactPhone', 'isMinor', 'guardianName', 'guardianPhone', 'guardianRelation',
-            'photoUrl', 'heightCm', 'weightKg', 'fitnessGoal', 'healthDeclarationSummary',
+            'photoUrl', 'heightCm', 'weightKg', 'startingWeightKg', 'currentWeightKg', 'fitnessGoal', 'healthDeclarationSummary',
             'assignedTrainerId', 'assignedTrainerEmail', 'assignedTrainerName',
-            'qrCodeToken', 'qrActive', 'mobileVerificationActive', 'agreementAccepted',
+            'qrCodeToken', 'qrActive', 'mobileVerificationActive', 'mobileVerified', 'emailVerified',
+            'medicalCompleted', 'termsAccepted', 'termsAcceptedAt', 'termsVersion', 'agreementAccepted',
             'acceptedAgreementId', 'acceptedAgreementVersion', 'agreementAcceptedAt', 'entryAccessActive',
             'currentPlanName', 'membershipStartDate', 'membershipExpiryDate', 'paymentStatus',
             'membershipStatus', 'updatedAt'
@@ -666,11 +936,12 @@ service cloud.firestore {
             'currentPlanName', 'membershipStartDate', 'membershipExpiryDate', 'paymentStatus',
             'membershipStatus', 'updatedAt'
           ])) ||
-          (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
-            'memberCode', 'fullName', 'dateOfBirth', 'gender', 'mobile', 'email', 'address',
+          (existing().userId == request.auth.uid && incoming().memberCode == existing().memberCode && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'dateOfBirth', 'gender', 'mobile', 'email', 'address',
             'emergencyContactName', 'emergencyContactPhone', 'isMinor', 'guardianName', 'guardianPhone', 'guardianRelation',
-            'photoUrl', 'heightCm', 'weightKg', 'fitnessGoal', 'healthDeclarationSummary',
-            'qrCodeToken', 'qrActive', 'mobileVerificationActive', 'agreementAccepted',
+            'photoUrl', 'heightCm', 'weightKg', 'startingWeightKg', 'currentWeightKg', 'fitnessGoal', 'healthDeclarationSummary',
+            'qrCodeToken', 'qrActive', 'mobileVerificationActive', 'mobileVerified', 'emailVerified',
+            'medicalCompleted', 'termsAccepted', 'termsAcceptedAt', 'termsVersion', 'agreementAccepted',
             'acceptedAgreementId', 'acceptedAgreementVersion', 'agreementAcceptedAt', 'entryAccessActive',
             'currentPlanName', 'membershipStartDate', 'membershipExpiryDate', 'paymentStatus',
             'membershipStatus', 'updatedAt'
@@ -679,17 +950,49 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(clientId);
     }
 
-    // 5. Medical Records (Restricted: Admin, Owner Member, and Assigned Trainer for fitness view)
+    // 4B. Client Roster (Privacy-safe Common Client List for Staff & Trainers — zero phone/email/address/payments)
+    match /client_roster/{clientId} {
+      allow get: if isVerified() && isValidId(clientId) && (
+        isAdmin() ||
+        isStaff() ||
+        (resource != null && resource.data.userId == request.auth.uid)
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        isStaff() ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isVerified() && isValidId(clientId) && isValidClientRoster(incoming()) &&
+        incoming().clientId == clientId &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          staffHasPerm('clients') ||
+          incoming().userId == request.auth.uid
+        );
+      allow update: if isVerified() && isValidId(clientId) && isValidClientRoster(incoming()) &&
+        incoming().clientId == existing().clientId &&
+        incoming().userId == existing().userId &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (staffHasPerm('clients') || staffHasPerm('attendance') || staffHasPerm('memberships')) ||
+          (existing().userId == request.auth.uid && incoming().memberCode == existing().memberCode)
+        );
+      allow delete: if isAdmin() && isValidId(clientId);
+    }
+
+    // 5. Medical Records (Restricted: Admin, Owner Client, and explicitly authorized Staff/Trainers ONLY)
     match /medical_records/{clientId} {
       allow get: if isVerified() && isValidId(clientId) && (
         isAdmin() ||
         (resource == null && clientId == request.auth.uid) ||
-        resource.data.userId == request.auth.uid ||
-        (isTrainer() && resource.data.assignedTrainerEmail == request.auth.token.email)
+        (resource != null && resource.data.userId == request.auth.uid) ||
+        staffHasMedicalAccess() ||
+        (isTrainer() && resource != null && resource.data.assignedTrainerEmail == request.auth.token.email)
       );
       allow list: if isVerified() && (
         isAdmin() ||
         resource.data.userId == request.auth.uid ||
+        staffHasMedicalAccess() ||
         (isTrainer() && resource.data.assignedTrainerEmail == request.auth.token.email)
       );
       allow create: if isVerified() && isValidId(clientId) && isValidMedicalRecord(incoming()) &&
@@ -707,12 +1010,38 @@ service cloud.firestore {
         incoming().updatedBy == request.auth.uid &&
         incoming().updatedAt == request.time && (
           isAdmin() ||
-          (existing().userId == request.auth.uid && incoming().assignedTrainerEmail == existing().assignedTrainerEmail && incoming().diff(existing()).affectedKeys().hasOnly(['assignedTrainerEmail', 'medicalHistory', 'cardiovascularConditions', 'bloodPressure', 'diabetes', 'asthma', 'thyroidConditions', 'pcos', 'previousInjuries', 'allergies', 'updatedBy', 'updatedAt']))
+          (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+            'assignedTrainerEmail', 'heightCm', 'startingWeightKg', 'questionnaireAnswers', 'questionnaireDetails',
+            'medicalHistory', 'cardiovascularConditions', 'bloodPressure', 'diabetes', 'asthma',
+            'thyroidConditions', 'pcos', 'previousInjuries', 'allergies', 'updatedBy', 'updatedAt'
+          ]))
         );
       allow delete: if isAdmin() && isValidId(clientId);
     }
 
-    // 6. Staff
+    // 5B. Daily Weights (Append-only Check-In/Check-Out weights by Client ONLY; never overwritten/deleted; Staff/Admin blocked from direct edit)
+    match /daily_weights/{entryId} {
+      allow get: if isVerified() && isValidId(entryId) && (isAdmin() || isStaff() || resource.data.userId == request.auth.uid);
+      allow list: if isVerified() && (isAdmin() || isStaff() || resource.data.userId == request.auth.uid);
+      allow create: if isVerified() && isValidId(entryId) && isValidDailyWeightEntry(incoming()) &&
+        incoming().entryId == entryId &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 5C. Weight Corrections (Audited Admin corrections preserving original immutable DailyWeightEntry)
+    match /weight_corrections/{correctionId} {
+      allow get: if isVerified() && isValidId(correctionId) && (isAdmin() || isStaff() || resource.data.clientUserId == request.auth.uid);
+      allow list: if isVerified() && (isAdmin() || isStaff() || resource.data.clientUserId == request.auth.uid);
+      allow create: if isAdmin() && isValidId(correctionId) && isValidWeightCorrection(incoming()) &&
+        incoming().correctionId == correctionId &&
+        incoming().correctedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 6. Staff (Unified Staff & Trainer directory — Admin managed)
     match /staff/{staffId} {
       allow get: if isVerified() && isValidId(staffId) && (isAdmin() || resource.data.email == request.auth.token.email);
       allow list: if isVerified() && (isAdmin() || resource.data.email == request.auth.token.email);
@@ -726,12 +1055,12 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isAdmin() ||
-          (existing().email == request.auth.token.email && incoming().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'mobile', 'updatedAt']))
+          (existing().email == request.auth.token.email && incoming().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'mobile', 'passwordResetRequired', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(staffId);
     }
 
-    // 7. Trainers
+    // 7. Trainers (Legacy compatibility)
     match /trainers/{trainerId} {
       allow get: if isVerified() && isValidId(trainerId) && (isAdmin() || isStaff() || resource.data.email == request.auth.token.email);
       allow list: if isVerified() && (isAdmin() || isStaff() || resource.data.email == request.auth.token.email);
@@ -750,7 +1079,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(trainerId);
     }
 
-    // 8. Membership Plans (Monthly / Quarterly 3M / Half-Yearly 6M ONLY)
+    // 8. Membership Plans (Monthly / Quarterly / Half-Yearly / Yearly)
     match /membership_plans/{planId} {
       allow get: if isVerified() && isValidId(planId) && (isAdmin() || isStaff() || resource.data.isActive == true);
       allow list: if isVerified() && (isAdmin() || isStaff() || resource.data.isActive == true);
@@ -764,15 +1093,31 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isAdmin() ||
-          (staffHasPerm('memberships') && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'durationType', 'durationDays', 'price', 'description', 'hiveAppDiscountEligible', 'isActive', 'updatedAt']))
+          (staffHasPerm('memberships') && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'durationType', 'durationDays', 'price', 'originalPrice', 'discountPercent', 'offerLabel', 'benefits', 'description', 'hiveAppDiscountEligible', 'isActive', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(planId);
     }
 
+    // 8B. Discount & Promo Offers
+    match /discount_offers/{offerId} {
+      allow get: if isVerified() && isValidId(offerId) && (isAdmin() || resource.data.isActive == true);
+      allow list: if isVerified() && (isAdmin() || resource.data.isActive == true);
+      allow create: if isAdmin() && isValidId(offerId) && isValidDiscountOffer(incoming()) &&
+        incoming().offerId == offerId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(offerId) && isValidDiscountOffer(incoming()) &&
+        incoming().offerId == existing().offerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(offerId);
+    }
+
     // 9. Memberships
     match /memberships/{membershipId} {
-      allow get: if isVerified() && isValidId(membershipId) && (isAdmin() || isStaff() || resource.data.userId == request.auth.uid);
-      allow list: if isVerified() && (isAdmin() || isStaff() || resource.data.userId == request.auth.uid);
+      allow get: if isVerified() && isValidId(membershipId) && (isAdmin() || staffHasPerm('memberships') || staffHasPerm('clients') || resource.data.userId == request.auth.uid);
+      allow list: if isVerified() && (isAdmin() || staffHasPerm('memberships') || staffHasPerm('clients') || resource.data.userId == request.auth.uid);
       allow create: if isVerified() && isValidId(membershipId) && isValidMembership(incoming()) &&
         incoming().membershipId == membershipId &&
         incoming().createdAt == request.time &&
@@ -788,7 +1133,7 @@ service cloud.firestore {
                 incoming().status == 'active' &&
                 getAfter(/databases/$(database)/documents/payments/$( 'pay_' + membershipId )).data.status == 'completed' &&
                 getAfter(/databases/$(database)/documents/payments/$( 'pay_' + membershipId )).data.userId == request.auth.uid &&
-                getAfter(/databases/$(database)/documents/payments/$( 'pay_' + membershipId )).data.paymentMethod == 'razorpay_online'
+                getAfter(/databases/$(database)/documents/payments/$( 'pay_' + membershipId )).data.paymentMethod in ['razorpay_online', 'upi', 'card']
               )
             )
           )
@@ -804,10 +1149,10 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(membershipId);
     }
 
-    // 10. Payments (Trainers explicitly blocked unless authorized via staff/admin)
+    // 10. Payments (Strictly hidden from Trainers and Staff without 'payments' permission!)
     match /payments/{paymentId} {
-      allow get: if isVerified() && isValidId(paymentId) && (isAdmin() || isStaff() || resource.data.userId == request.auth.uid);
-      allow list: if isVerified() && (isAdmin() || isStaff() || resource.data.userId == request.auth.uid);
+      allow get: if isVerified() && isValidId(paymentId) && (isAdmin() || staffHasPerm('payments') || resource.data.userId == request.auth.uid);
+      allow list: if isVerified() && (isAdmin() || staffHasPerm('payments') || resource.data.userId == request.auth.uid);
       allow create: if isVerified() && isValidId(paymentId) && isValidPayment(incoming()) &&
         incoming().paymentId == paymentId &&
         incoming().recordedBy == request.auth.uid &&
@@ -817,8 +1162,8 @@ service cloud.firestore {
           staffHasPerm('payments') ||
           staffHasPerm('clients') ||
           (incoming().userId == request.auth.uid && (
-            incoming().paymentMethod == 'razorpay_online' ||
-            (incoming().paymentMethod in ['cash', 'upi'] && incoming().status == 'pending' && incoming().paidAmount == 0)
+            incoming().paymentMethod in ['razorpay_online', 'upi', 'card'] ||
+            (incoming().paymentMethod == 'cash' && incoming().status == 'pending' && incoming().paidAmount == 0)
           ))
         );
       allow update: if isVerified() && isValidId(paymentId) && isValidPayment(incoming()) &&
@@ -831,7 +1176,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(paymentId);
     }
 
-    // 11. Agreement Versions (Master terms history)
+    // 11. Agreement Versions
     match /agreement_versions/{agreementId} {
       allow get: if isVerified() && isValidId(agreementId) && (isAdmin() || isStaff() || resource.data.isActive == true);
       allow list: if isVerified() && (isAdmin() || isStaff() || resource.data.isActive == true);
@@ -846,16 +1191,16 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 12. Agreement Acceptances (IMMUTABLE legal record — never overwritten or deleted)
+    // 12. Agreement Acceptances (Immutable)
     match /agreement_acceptances/{acceptanceId} {
       allow get: if isVerified() && isValidId(acceptanceId) && (
         isAdmin() ||
-        isStaff() ||
+        staffHasPerm('clients') ||
         resource.data.userId == request.auth.uid
       );
       allow list: if isVerified() && (
         isAdmin() ||
-        isStaff() ||
+        staffHasPerm('clients') ||
         resource.data.userId == request.auth.uid
       );
       allow create: if isVerified() && isValidId(acceptanceId) && isValidAgreementAcceptance(incoming()) &&
@@ -870,16 +1215,18 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // 13. Physical ID Cards (Issued ONLY after agreement acceptance!)
+    // 13. Physical ID Cards
     match /physical_id_cards/{cardId} {
       allow get: if isVerified() && isValidId(cardId) && (
         isAdmin() ||
-        isStaff() ||
+        staffHasPerm('id_cards') ||
+        staffHasPerm('attendance') ||
         resource.data.userId == request.auth.uid
       );
       allow list: if isVerified() && (
         isAdmin() ||
-        isStaff() ||
+        staffHasPerm('id_cards') ||
+        staffHasPerm('attendance') ||
         resource.data.userId == request.auth.uid
       );
       allow create: if isVerified() && isValidId(cardId) && isValidPhysicalIdCard(incoming()) &&
@@ -905,7 +1252,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 14. Client Attendance (Immutable check-in records; only check-out allowed)
+    // 14. Client Attendance (Client GPS check-in/out + Staff/Admin Reception check-in/out)
     match /attendance/{attendanceId} {
       allow get: if isVerified() && isValidId(attendanceId) && (isAdmin() || isStaff() || resource.data.userId == request.auth.uid);
       allow list: if isVerified() && (isAdmin() || isStaff() || resource.data.userId == request.auth.uid);
@@ -914,8 +1261,12 @@ service cloud.firestore {
         incoming().verifiedBy == request.auth.uid &&
         incoming().status == 'checked_in' &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        (isAdmin() || staffHasPerm('attendance') || staffHasPerm('manual_override'));
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          staffHasPerm('attendance') ||
+          staffHasPerm('manual_override') ||
+          (incoming().userId == request.auth.uid && incoming().checkInMethod == 'gps' && incoming().gpsVerified == true)
+        );
       allow update: if isVerified() && isValidId(attendanceId) && isValidAttendance(incoming()) &&
         incoming().attendanceId == existing().attendanceId &&
         incoming().clientId == existing().clientId &&
@@ -925,12 +1276,94 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         existing().status == 'checked_in' &&
         incoming().status == 'checked_out' &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['checkOutTime', 'status', 'updatedAt']) &&
-        (isAdmin() || staffHasPerm('attendance') || staffHasPerm('manual_override'));
+        incoming().diff(existing()).affectedKeys().hasOnly(['checkOutTime', 'checkOutLat', 'checkOutLng', 'checkOutDistanceMeters', 'status', 'updatedAt']) && (
+          isAdmin() ||
+          staffHasPerm('attendance') ||
+          staffHasPerm('manual_override') ||
+          existing().userId == request.auth.uid
+        );
       allow delete: if false;
     }
 
-    // 15. Immutable Audit Logs (Append-only, never updated or deleted)
+    // 14B. Leave, Permission, Membership Hold & Extension Requests
+    match /leave_permission_requests/{requestId} {
+      allow get: if isVerified() && isValidId(requestId) && (
+        isAdmin() ||
+        resource.data.requesterUserId == request.auth.uid ||
+        (isStaff() && resource.data.requesterRole == 'client')
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        resource.data.requesterUserId == request.auth.uid ||
+        (isStaff() && resource.data.requesterRole == 'client')
+      );
+      allow create: if isVerified() && isValidId(requestId) && isValidLeavePermissionRequest(incoming()) &&
+        incoming().requestId == requestId &&
+        incoming().requesterUserId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(requestId) && isValidLeavePermissionRequest(incoming()) &&
+        incoming().requestId == existing().requestId &&
+        incoming().requesterUserId == existing().requesterUserId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    // 14C. Reviews & Complaints (Client create/read own; Staff view-only; Admin reply/resolve)
+    match /reviews_complaints/{itemId} {
+      allow get: if isVerified() && isValidId(itemId) && (
+        isAdmin() ||
+        isStaff() ||
+        resource.data.userId == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        isStaff() ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isVerified() && isValidId(itemId) && isValidReviewComplaint(incoming()) &&
+        incoming().itemId == itemId &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(itemId) && isValidReviewComplaint(incoming()) &&
+        incoming().itemId == existing().itemId &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // 14D. Workout Batches & Group Sessions
+    match /workout_batches/{batchId} {
+      allow get, list: if isVerified();
+      allow create: if isVerified() && isValidId(batchId) && isValidWorkoutBatch(incoming()) &&
+        incoming().batchId == batchId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || staffHasPerm('workouts') || isStaff());
+      allow update: if isVerified() && isValidId(batchId) && isValidWorkoutBatch(incoming()) &&
+        incoming().batchId == existing().batchId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || staffHasPerm('workouts') || isStaff());
+      allow delete: if isAdmin() && isValidId(batchId);
+    }
+
+    match /workout_sessions/{sessionId} {
+      allow get, list: if isVerified();
+      allow create: if isVerified() && isValidId(sessionId) && isValidWorkoutSession(incoming()) &&
+        incoming().sessionId == sessionId &&
+        incoming().conductedByUserId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (isAdmin() || staffHasPerm('workouts') || isStaff());
+      allow update, delete: if isAdmin() && isValidId(sessionId);
+    }
+
+    // 15. Immutable Audit Logs
     match /audit_logs/{logId} {
       allow get: if isVerified() && isValidId(logId) && (isAdmin() || isStaff());
       allow list: if isVerified() && (isAdmin() || isStaff());
@@ -945,27 +1378,25 @@ service cloud.firestore {
     match /workout_plans/{planId} {
       allow get: if isVerified() && isValidId(planId) && (
         isAdmin() ||
-        staffHasPerm('clients') ||
-        (isTrainer() && resource.data.trainerEmail == request.auth.token.email) ||
+        isStaff() ||
         resource.data.clientUserId == request.auth.uid
       );
       allow list: if isVerified() && (
         isAdmin() ||
-        staffHasPerm('clients') ||
-        (isTrainer() && resource.data.trainerEmail == request.auth.token.email) ||
+        isStaff() ||
         resource.data.clientUserId == request.auth.uid
       );
       allow create: if isVerified() && isValidId(planId) && isValidWorkoutPlan(incoming()) &&
         incoming().planId == planId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (isAdmin() || staffHasPerm('clients') || isTrainer());
+        (isAdmin() || isStaff());
       allow update: if isVerified() && isValidId(planId) && isValidWorkoutPlan(incoming()) &&
         incoming().planId == existing().planId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isAdmin() ||
-          ((staffHasPerm('clients') || (isTrainer() && existing().trainerEmail == request.auth.token.email)) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'goal', 'scheduleDays', 'exercisesText', 'status', 'updatedAt']))
+          (isStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'goal', 'scheduleDays', 'exercisesText', 'status', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(planId);
     }
@@ -974,37 +1405,33 @@ service cloud.firestore {
     match /workout_videos/{videoId} {
       allow get: if isVerified() && isValidId(videoId) && (
         isAdmin() ||
-        staffHasPerm('clients') ||
-        isTrainer() ||
+        isStaff() ||
         resource.data.targetClientId == 'all' ||
         resource.data.targetClientId == request.auth.uid
       );
       allow list: if isVerified() && (
         isAdmin() ||
-        staffHasPerm('clients') ||
-        isTrainer() ||
+        isStaff() ||
         resource.data.targetClientId == 'all' ||
         resource.data.targetClientId == request.auth.uid
       );
       allow create: if isVerified() && isValidId(videoId) && isValidWorkoutVideo(incoming()) &&
         incoming().videoId == videoId &&
         incoming().createdAt == request.time &&
-        (isAdmin() || staffHasPerm('clients') || isTrainer());
+        (isAdmin() || isStaff());
       allow update, delete: if isVerified() && isValidId(videoId) && (isAdmin() || staffHasPerm('clients'));
     }
 
-    // 18. Fitness Progress
+    // 18. Fitness Progress (Legacy measurements log; Client/Staff notes; daily weights strictly use daily_weights!)
     match /fitness_progress/{progressId} {
       allow get: if isVerified() && isValidId(progressId) && (
         isAdmin() ||
-        staffHasPerm('clients') ||
-        (isTrainer() && resource.data.assignedTrainerEmail == request.auth.token.email) ||
+        isStaff() ||
         resource.data.userId == request.auth.uid
       );
       allow list: if isVerified() && (
         isAdmin() ||
-        staffHasPerm('clients') ||
-        (isTrainer() && resource.data.assignedTrainerEmail == request.auth.token.email) ||
+        isStaff() ||
         resource.data.userId == request.auth.uid
       );
       allow create: if isVerified() && isValidId(progressId) && isValidFitnessProgress(incoming()) &&
@@ -1012,16 +1439,14 @@ service cloud.firestore {
         incoming().loggedBy == request.auth.uid &&
         incoming().createdAt == request.time && (
           isAdmin() ||
-          staffHasPerm('clients') ||
-          isTrainer() ||
+          isStaff() ||
           incoming().userId == request.auth.uid
         );
       allow update: if isVerified() && isValidId(progressId) && isValidFitnessProgress(incoming()) &&
         incoming().progressId == existing().progressId &&
         incoming().createdAt == existing().createdAt && (
           isAdmin() ||
-          (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['workoutCompleted', 'notes', 'photoUrl'])) ||
-          ((staffHasPerm('clients') || (isTrainer() && existing().assignedTrainerEmail == request.auth.token.email)) && incoming().diff(existing()).affectedKeys().hasOnly(['weightKg', 'bmi', 'notes', 'workoutCompleted']))
+          (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['workoutCompleted', 'notes', 'photoUrl']))
         );
       allow delete: if isAdmin() && isValidId(progressId);
     }
@@ -1064,7 +1489,7 @@ service cloud.firestore {
         incoming().notificationId == notificationId &&
         incoming().createdBy == request.auth.uid &&
         incoming().createdAt == request.time &&
-        (isAdmin() || isStaff() || isTrainer() || incoming().targetUserId == request.auth.uid);
+        (isAdmin() || isStaff() || incoming().targetUserId == request.auth.uid);
       allow update: if isVerified() && isValidId(notificationId) && isValidNotification(incoming()) &&
         incoming().notificationId == existing().notificationId &&
         incoming().createdAt == existing().createdAt && (
@@ -1074,7 +1499,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(notificationId);
     }
 
-    // 21. Staff Attendance
+    // 21. Staff Attendance (Includes Trainers under Staff role; server time check-in/out; Admin audited updates)
     match /staff_attendance/{recordId} {
       allow get: if isVerified() && isValidId(recordId) && (isAdmin() || resource.data.userId == request.auth.uid);
       allow list: if isVerified() && (isAdmin() || resource.data.userId == request.auth.uid);
@@ -1094,7 +1519,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(recordId);
     }
 
-    // 22. Trainer Attendance
+    // 22. Trainer Attendance (Legacy compatibility)
     match /trainer_attendance/{recordId} {
       allow get: if isVerified() && isValidId(recordId) && (isAdmin() || resource.data.userId == request.auth.uid);
       allow list: if isVerified() && (isAdmin() || resource.data.userId == request.auth.uid);
@@ -1103,7 +1528,7 @@ service cloud.firestore {
         incoming().userId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (isAdmin() || isTrainer());
+        (isAdmin() || isStaff());
       allow update: if isVerified() && isValidId(recordId) && isValidTrainerAttendance(incoming()) &&
         incoming().recordId == existing().recordId &&
         incoming().createdAt == existing().createdAt &&
@@ -1114,7 +1539,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(recordId);
     }
 
-    // 23. Expenses (Admin-only financials)
+    // 23. Expenses & 23B. Revenue Records & 23C. Financial Audit Logs (Admin-only)
     match /expenses/{expenseId} {
       allow get: if isAdmin() && isValidId(expenseId);
       allow list: if isAdmin();
@@ -1122,10 +1547,48 @@ service cloud.firestore {
         incoming().expenseId == expenseId &&
         incoming().recordedBy == request.auth.uid &&
         incoming().createdAt == request.time;
-      allow update, delete: if isAdmin() && isValidId(expenseId);
+      allow update: if isAdmin() && isValidId(expenseId) && isValidExpense(incoming()) &&
+        incoming().expenseId == existing().expenseId &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(expenseId);
     }
 
-    // 24. App Settings
+    match /revenue_records/{revenueId} {
+      allow get: if isAdmin() && isValidId(revenueId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(revenueId) && isValidRevenueRecord(incoming()) &&
+        incoming().revenueId == revenueId &&
+        incoming().recordedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(revenueId) && isValidRevenueRecord(incoming()) &&
+        incoming().revenueId == existing().revenueId &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(revenueId);
+    }
+
+    match /financial_audit_logs/{auditId} {
+      allow get: if isAdmin() && isValidId(auditId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(auditId) && isValidFinancialAuditLog(incoming()) &&
+        incoming().auditId == auditId &&
+        incoming().actorId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 24. Registry Locks (Exact-ID duplicate check for email/mobile; zero list enumeration!)
+    match /registry_locks/{lockKey} {
+      allow get: if isSignedIn() && isValidId(lockKey);
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(lockKey) && isValidRegistryLock(incoming()) &&
+        incoming().lockKey == lockKey &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+    }
+
+    // 25. App Settings
     match /app_settings/{settingId} {
       allow get: if isValidId(settingId) && (isVerified() || settingId == 'global');
       allow list: if isAdmin();

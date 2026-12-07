@@ -31,14 +31,15 @@ const FIRESTORE_BASE_URL = firebaseConfig.projectId
   ? `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${FIRESTORE_DB_ID}/documents`
   : '';
 
-type PortalRole = 'admin' | 'staff' | 'trainer' | 'client';
-type CheckInMethod = 'qr' | 'mobile_otp' | 'id_card' | 'manual';
+type PortalRole = 'admin' | 'staff' | 'client';
+type LegacyOrPortalRole = PortalRole | 'trainer';
+type LoginPortalChoice = 'client' | 'staff_portal';
+type CheckInMethod = 'gps' | 'qr' | 'mobile_otp' | 'id_card' | 'manual';
 
 const ROLE_LABELS: Record<PortalRole, string> = {
   admin: 'Admin',
-  staff: 'Reception Staff',
-  trainer: 'Trainer',
-  client: 'Member',
+  staff: 'Staff / Trainer',
+  client: 'Client',
 };
 
 interface AuthenticatedRequest extends Request {
@@ -46,10 +47,11 @@ interface AuthenticatedRequest extends Request {
   idToken?: string;
   verifiedRole?: PortalRole;
   verifiedPermissions?: string[];
+  verifiedDesignation?: string;
 }
 
 interface OtpChallenge {
-  clientId: string;
+  key: string;
   mobile: string;
   otpHash: string;
   expiresAt: number;
@@ -80,12 +82,20 @@ function nowISTParts() {
     second: '2-digit',
     hour12: true,
   }).format(now);
+  const hourStr = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    hour12: false,
+  }).format(now);
+  const hourIST = Number(hourStr) % 24;
   return {
     dateKey,
     acceptanceDateIST,
     acceptanceTimeIST,
     timeZone: 'Asia/Kolkata (IST)',
     serverTimestampUtc: now.toISOString(),
+    hourIST,
+    epochMs: now.getTime(),
   };
 }
 
@@ -95,6 +105,22 @@ function getClientIpAddress(req: Request): string {
     return xff.split(',')[0].trim().slice(0, 72);
   }
   return (req.socket?.remoteAddress || 'unknown').slice(0, 72);
+}
+
+function normalizeMobile(mobile: string): string {
+  return mobile.replace(/[^\d+]/g, '').trim();
+}
+
+function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c * 100) / 100;
 }
 
 function parseFirestoreValue(val: unknown): unknown {
@@ -145,7 +171,13 @@ async function getFirestoreDoc(docPath: string, idToken: string): Promise<Record
   return parseFirestoreFields(json);
 }
 
-async function queryRoleInvitesByEmail(email: string, idToken: string): Promise<Record<string, unknown>[]> {
+async function queryCollectionEq(
+  collectionId: string,
+  fieldPath: string,
+  value: string,
+  idToken: string,
+  limit = 10,
+): Promise<Record<string, unknown>[]> {
   if (!FIRESTORE_BASE_URL) return [];
   const resp = await fetch(`${FIRESTORE_BASE_URL}:runQuery`, {
     method: 'POST',
@@ -155,38 +187,28 @@ async function queryRoleInvitesByEmail(email: string, idToken: string): Promise<
     },
     body: JSON.stringify({
       structuredQuery: {
-        from: [{ collectionId: 'role_invites' }],
+        from: [{ collectionId }],
         where: {
           fieldFilter: {
-            field: { fieldPath: 'email' },
+            field: { fieldPath },
             op: 'EQUAL',
-            value: { stringValue: email.toLowerCase() },
+            value: { stringValue: value },
           },
         },
-        limit: 10,
+        limit,
       },
     }),
   });
-  if (!resp.ok) {
-    return [];
-  }
+  if (!resp.ok) return [];
   const rows = (await resp.json()) as Array<{ document?: { fields?: Record<string, unknown> } }>;
   return rows.filter((r) => Boolean(r.document)).map((r) => parseFirestoreFields(r.document!));
 }
 
-function formatWrongRoleError(actualRole: string, selectedRole: PortalRole): string {
-  const actualLabel =
-    actualRole === 'admin'
-      ? 'Admin'
-      : actualRole === 'staff'
-        ? 'Reception Staff'
-        : actualRole === 'trainer'
-          ? 'Trainer'
-          : actualRole === 'client'
-            ? 'Member'
-            : actualRole.toUpperCase();
-  const selectedLabel = ROLE_LABELS[selectedRole];
-  return `${actualLabel} credentials cannot be used in the ${selectedLabel} login portal. Use ${actualLabel} Login instead.`;
+function formatPortalMismatchError(actualRole: PortalRole, selectedPortal: LoginPortalChoice): string {
+  if (selectedPortal === 'client') {
+    return `${ROLE_LABELS[actualRole]} credentials cannot be used in Client Login. Use Admin / Staff Login instead.`;
+  }
+  return 'Client credentials cannot be used in Admin / Staff Login. Use Client Login / Registration instead.';
 }
 
 async function requireFirebaseAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -203,7 +225,7 @@ async function requireFirebaseAuth(req: AuthenticatedRequest, res: Response, nex
     }
     const decoded = await adminAuth.verifyIdToken(token);
     if (!decoded.email_verified || !decoded.email) {
-      res.status(403).json({ error: 'Verified email required.' });
+      res.status(403).json({ error: 'Verified email required before accessing HiveFitness.' });
       return;
     }
     req.authUser = decoded;
@@ -223,6 +245,10 @@ async function resolveAuthenticatedRoleFromDb(
   role: PortalRole | null;
   status: 'active' | 'suspended';
   permissions: string[];
+  designation?: string;
+  staffIdCode?: string;
+  canViewMedicalHistory?: boolean;
+  passwordResetRequired?: boolean;
 }> {
   const uid = authUser.uid;
   const email = (authUser.email || '').trim().toLowerCase();
@@ -232,7 +258,7 @@ async function resolveAuthenticatedRoleFromDb(
   ]);
 
   if (userDoc) {
-    const rawRole = String(userDoc.role || '');
+    const rawRole = String(userDoc.role || '') as LegacyOrPortalRole;
     const status = userDoc.status === 'suspended' ? 'suspended' : 'active';
     const permissions = Array.isArray(userDoc.permissions)
       ? userDoc.permissions.map((p) => String(p))
@@ -245,10 +271,33 @@ async function resolveAuthenticatedRoleFromDb(
         role: isTrustedAdmin ? 'admin' : null,
         status,
         permissions,
+        designation: 'Administrator',
       };
     }
-    if (rawRole === 'staff' || rawRole === 'trainer' || rawRole === 'client') {
-      return { exists: true, role: rawRole, status, permissions };
+    // Trainer accounts are unified under the 'staff' role with designation: 'Trainer'
+    if (rawRole === 'staff' || rawRole === 'trainer') {
+      return {
+        exists: true,
+        role: 'staff',
+        status,
+        permissions,
+        designation: typeof userDoc.designation === 'string' && userDoc.designation
+          ? userDoc.designation
+          : rawRole === 'trainer'
+            ? 'Trainer'
+            : 'Staff',
+        staffIdCode: typeof userDoc.staffIdCode === 'string' ? userDoc.staffIdCode : undefined,
+        canViewMedicalHistory: Boolean(userDoc.canViewMedicalHistory),
+        passwordResetRequired: Boolean(userDoc.passwordResetRequired),
+      };
+    }
+    if (rawRole === 'client') {
+      return {
+        exists: true,
+        role: 'client',
+        status,
+        permissions,
+      };
     }
     return { exists: true, role: null, status, permissions };
   }
@@ -264,10 +313,14 @@ async function resolveAuthenticatedRoleFromDb(
         'payments',
         'attendance',
         'id_cards',
+        'workouts',
+        'leave_requests',
+        'reviews_view',
         'follow_ups',
         'notifications',
         'manual_override',
       ],
+      designation: 'Administrator',
     };
   }
 
@@ -299,11 +352,12 @@ function requireRole(allowedRoles: PortalRole[], requiredStaffPerm?: string) {
         return;
       }
       if (resolved.role === 'staff' && requiredStaffPerm && !resolved.permissions.includes(requiredStaffPerm)) {
-        res.status(403).json({ error: `Forbidden: missing '${requiredStaffPerm}' staff permission.` });
+        res.status(403).json({ error: `Forbidden: missing '${requiredStaffPerm}' permission.` });
         return;
       }
       req.verifiedRole = resolved.role;
       req.verifiedPermissions = resolved.permissions;
+      req.verifiedDesignation = resolved.designation;
       next();
     } catch (err) {
       console.error('Role authorization error:', err);
@@ -370,10 +424,10 @@ function verifyQrPayload(qrString: string): {
   return { valid: false, format: 'invalid' };
 }
 
-function computeHivePricing(originalAmount: number, applyHiveDiscount: boolean, discountRatePercent = 0) {
+function computeHivePricing(originalAmount: number, applyDiscount: boolean, discountRatePercent = 0) {
   const safeOriginal = Math.max(0, Math.round(originalAmount * 100) / 100);
-  const safePercent = applyHiveDiscount ? Math.min(50, Math.max(0, discountRatePercent)) : 0;
-  const discountAmount = Math.round((safeOriginal * safePercent) / 100 * 100) / 100;
+  const safePercent = applyDiscount ? Math.min(90, Math.max(0, discountRatePercent)) : 0;
+  const discountAmount = Math.round(((safeOriginal * safePercent) / 100) * 100) / 100;
   const finalAmount = Math.max(0, Math.round((safeOriginal - discountAmount) * 100) / 100);
   return {
     originalAmount: safeOriginal,
@@ -383,8 +437,8 @@ function computeHivePricing(originalAmount: number, applyHiveDiscount: boolean, 
   };
 }
 
-function hashOtp(clientId: string, otp: string): string {
-  return crypto.createHash('sha256').update(`${OTP_SALT}:${clientId}:${otp}`).digest('hex');
+function hashOtp(key: string, otp: string): string {
+  return crypto.createHash('sha256').update(`${OTP_SALT}:${key}:${otp}`).digest('hex');
 }
 
 function maskMobile(mobile: string): string {
@@ -398,23 +452,35 @@ async function startServer() {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'HIGH FITNESS API' });
+    res.json({ ok: true, service: 'HiveFitness API' });
   });
 
-  // Strict server-side role verification against selected login portal
+  // Strict 2-Portal Server-Side Role Verification:
+  // 1. 'client' -> Client Login / Registration ONLY
+  // 2. 'staff_portal' -> Admin / Staff Login (Admin & Staff/Trainers ONLY; Clients rejected)
   app.post('/api/auth/verify-role', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const { selectedRole: rawSelectedRole } = (req.body ?? {}) as { selectedRole?: unknown };
-      if (
-        rawSelectedRole !== 'admin' &&
-        rawSelectedRole !== 'staff' &&
-        rawSelectedRole !== 'trainer' &&
-        rawSelectedRole !== 'client'
+      const { selectedPortal, selectedRole } = (req.body ?? {}) as {
+        selectedPortal?: unknown;
+        selectedRole?: unknown;
+      };
+
+      let portalChoice: LoginPortalChoice | null = null;
+      if (selectedPortal === 'client' || selectedRole === 'client') {
+        portalChoice = 'client';
+      } else if (
+        selectedPortal === 'staff_portal' ||
+        selectedRole === 'admin' ||
+        selectedRole === 'staff' ||
+        selectedRole === 'trainer'
       ) {
-        res.status(400).json({ error: 'Invalid login portal. Select Admin, Reception Staff, Trainer, or Member.' });
+        portalChoice = 'staff_portal';
+      }
+
+      if (!portalChoice) {
+        res.status(400).json({ error: 'Invalid login portal. Select Client Login / Registration or Admin / Staff Login.' });
         return;
       }
-      const selectedRole: PortalRole = rawSelectedRole;
 
       const authUser = req.authUser!;
       const idToken = req.idToken!;
@@ -425,7 +491,7 @@ async function startServer() {
         if (resolved.status === 'suspended') {
           res.status(403).json({
             authorized: false,
-            error: 'This account is suspended. Contact the HIGH FITNESS Administrator.',
+            error: 'This account is suspended. Contact the HiveFitness Administrator.',
           });
           return;
         }
@@ -436,28 +502,39 @@ async function startServer() {
           });
           return;
         }
-        if (resolved.role !== selectedRole) {
+
+        const isAllowedInPortal =
+          (portalChoice === 'client' && resolved.role === 'client') ||
+          (portalChoice === 'staff_portal' && (resolved.role === 'admin' || resolved.role === 'staff'));
+
+        if (!isAllowedInPortal) {
           res.status(403).json({
             authorized: false,
             assignedRole: resolved.role,
-            error: formatWrongRoleError(resolved.role, selectedRole),
+            error: formatPortalMismatchError(resolved.role, portalChoice),
           });
           return;
         }
+
         res.json({
           authorized: true,
           role: resolved.role,
           permissions: resolved.permissions,
+          designation: resolved.designation,
+          staffIdCode: resolved.staffIdCode,
+          canViewMedicalHistory: resolved.canViewMedicalHistory,
+          passwordResetRequired: resolved.passwordResetRequired,
         });
         return;
       }
 
+      // First-time Bootstrapped Admin
       if (resolved.role === 'admin') {
-        if (selectedRole !== 'admin') {
+        if (portalChoice !== 'staff_portal') {
           res.status(403).json({
             authorized: false,
             assignedRole: 'admin',
-            error: formatWrongRoleError('admin', selectedRole),
+            error: formatPortalMismatchError('admin', portalChoice),
           });
           return;
         }
@@ -465,59 +542,71 @@ async function startServer() {
           authorized: true,
           role: 'admin',
           permissions: resolved.permissions,
+          designation: 'Administrator',
         });
         return;
       }
 
-      if (selectedRole === 'admin') {
-        res.status(403).json({
-          authorized: false,
-          error: 'Unauthorized: Only authorized Admin accounts can sign in to Admin Login.',
-        });
-        return;
-      }
-
-      const invites = await queryRoleInvitesByEmail(email, idToken);
+      // Check Admin-created pending Staff / Trainer record or invite
+      const [invites, staffMatches] = await Promise.all([
+        queryCollectionEq('role_invites', 'email', email, idToken, 10),
+        queryCollectionEq('staff', 'email', email, idToken, 5),
+      ]);
       const pendingInvite = invites.find(
         (inv) => inv.status === 'pending' && (inv.role === 'staff' || inv.role === 'trainer'),
       );
       const activeOrClaimedInvite = invites.find(
         (inv) => (inv.status === 'pending' || inv.status === 'claimed') && (inv.role === 'staff' || inv.role === 'trainer'),
       );
+      const activeStaffProfile = staffMatches.find((s) => s.status === 'active');
 
-      if (selectedRole === 'staff' || selectedRole === 'trainer') {
-        if (!pendingInvite || pendingInvite.role !== selectedRole) {
-          if (activeOrClaimedInvite && activeOrClaimedInvite.role !== selectedRole) {
-            res.status(403).json({
-              authorized: false,
-              assignedRole: activeOrClaimedInvite.role,
-              error: formatWrongRoleError(String(activeOrClaimedInvite.role), selectedRole),
-            });
-            return;
-          }
-          res.status(403).json({
-            authorized: false,
-            error: `No active ${ROLE_LABELS[selectedRole]} invitation found for ${authUser.email}. Ask the Admin to invite you in Staff & Trainer Management.`,
+      if (portalChoice === 'staff_portal') {
+        if (pendingInvite) {
+          const perms = Array.isArray(pendingInvite.permissions)
+            ? pendingInvite.permissions.map((p) => String(p))
+            : [];
+          res.json({
+            authorized: true,
+            role: 'staff',
+            permissions: perms,
+            designation:
+              typeof pendingInvite.designation === 'string' && pendingInvite.designation
+                ? pendingInvite.designation
+                : pendingInvite.role === 'trainer'
+                  ? 'Trainer'
+                  : 'Staff',
+            staffIdCode: typeof pendingInvite.staffIdCode === 'string' ? pendingInvite.staffIdCode : undefined,
+            canViewMedicalHistory: Boolean(pendingInvite.canViewMedicalHistory),
           });
           return;
         }
-        const perms = Array.isArray(pendingInvite.permissions)
-          ? pendingInvite.permissions.map((p) => String(p))
-          : [];
-        res.json({
-          authorized: true,
-          role: selectedRole,
-          permissions: perms,
+        if (activeStaffProfile) {
+          const perms = Array.isArray(activeStaffProfile.permissions)
+            ? activeStaffProfile.permissions.map((p) => String(p))
+            : [];
+          res.json({
+            authorized: true,
+            role: 'staff',
+            permissions: perms,
+            designation: typeof activeStaffProfile.designation === 'string' ? activeStaffProfile.designation : 'Staff',
+            staffIdCode: typeof activeStaffProfile.staffIdCode === 'string' ? activeStaffProfile.staffIdCode : undefined,
+            canViewMedicalHistory: Boolean(activeStaffProfile.canViewMedicalHistory),
+          });
+          return;
+        }
+        res.status(403).json({
+          authorized: false,
+          error: `No Admin / Staff account found for ${authUser.email}. Staff and Trainer credentials are issued by the HiveFitness Administrator.`,
         });
         return;
       }
 
-      // selectedRole === 'client'
-      if (activeOrClaimedInvite) {
+      // portalChoice === 'client'
+      if (activeOrClaimedInvite || activeStaffProfile) {
         res.status(403).json({
           authorized: false,
-          assignedRole: activeOrClaimedInvite.role,
-          error: formatWrongRoleError(String(activeOrClaimedInvite.role), 'client'),
+          assignedRole: 'staff',
+          error: formatPortalMismatchError('staff', 'client'),
         });
         return;
       }
@@ -533,6 +622,113 @@ async function startServer() {
     }
   });
 
+  // Registration Mobile OTP (used during self-registration before full portal access)
+  app.post('/api/otp/registration/send', async (req: Request, res: Response) => {
+    const { mobile, fullName } = (req.body ?? {}) as { mobile?: unknown; fullName?: unknown };
+    if (typeof mobile !== 'string') {
+      res.status(400).json({ error: 'Valid mobile number is required.' });
+      return;
+    }
+    const normalized = normalizeMobile(mobile);
+    if (normalized.length < 8 || normalized.length > 16) {
+      res.status(400).json({ error: 'Enter a valid mobile number (8–15 digits).' });
+      return;
+    }
+
+    const challengeKey = `reg:${normalized}`;
+    const otp = String(crypto.randomInt(100000, 999999));
+    const expiryMinutes = 5;
+    const expiresAt = Date.now() + expiryMinutes * 60_000;
+
+    otpChallenges.set(challengeKey, {
+      key: challengeKey,
+      mobile: normalized,
+      otpHash: hashOtp(challengeKey, otp),
+      expiresAt,
+      attemptsLeft: 5,
+    });
+
+    const smsWebhook = process.env.OTP_SMS_WEBHOOK_URL || '';
+    let dispatchedViaWebhook = false;
+    if (smsWebhook && /^https?:\/\//i.test(smsWebhook)) {
+      try {
+        const resp = await fetch(smsWebhook, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mobile: normalized,
+            otp,
+            memberName: typeof fullName === 'string' ? fullName.slice(0, 80) : 'Member',
+            gymName: 'HiveFitness',
+            expiresInMinutes: expiryMinutes,
+          }),
+        });
+        dispatchedViaWebhook = resp.ok;
+      } catch {
+        dispatchedViaWebhook = false;
+      }
+    }
+
+    res.json({
+      sent: true,
+      maskedMobile: maskMobile(normalized),
+      expiresAt,
+      expiryMinutes,
+      deliveryMode: dispatchedViaWebhook ? 'sms_gateway' : 'verification_dispatch',
+      previewOtp: dispatchedViaWebhook ? undefined : otp,
+    });
+  });
+
+  app.post('/api/otp/registration/verify', (req: Request, res: Response) => {
+    const { mobile, otp } = (req.body ?? {}) as { mobile?: unknown; otp?: unknown };
+    if (typeof mobile !== 'string' || typeof otp !== 'string') {
+      res.status(400).json({ verified: false, error: 'Mobile number and OTP are required.' });
+      return;
+    }
+    const normalized = normalizeMobile(mobile);
+    const challengeKey = `reg:${normalized}`;
+    const challenge = otpChallenges.get(challengeKey);
+    if (!challenge) {
+      res.status(404).json({ verified: false, error: 'No active OTP request found. Tap Send Mobile OTP first.' });
+      return;
+    }
+    if (Date.now() > challenge.expiresAt) {
+      otpChallenges.delete(challengeKey);
+      res.status(410).json({ verified: false, error: 'OTP expired. Request a new OTP.' });
+      return;
+    }
+    if (challenge.attemptsLeft <= 0) {
+      otpChallenges.delete(challengeKey);
+      res.status(429).json({ verified: false, error: 'Too many failed OTP attempts. Request a new OTP.' });
+      return;
+    }
+
+    const incomingHash = Buffer.from(hashOtp(challengeKey, otp.trim()), 'hex');
+    const expectedHash = Buffer.from(challenge.otpHash, 'hex');
+    const matches = incomingHash.length === expectedHash.length && crypto.timingSafeEqual(incomingHash, expectedHash);
+    if (!matches) {
+      challenge.attemptsLeft -= 1;
+      res.status(401).json({
+        verified: false,
+        attemptsLeft: challenge.attemptsLeft,
+        error: `Incorrect OTP. ${challenge.attemptsLeft} attempt(s) remaining.`,
+      });
+      return;
+    }
+
+    const verifiedAt = Date.now();
+    challenge.verifiedAt = verifiedAt;
+    const payload = Buffer.from(JSON.stringify({ mobile: normalized, verifiedAt }), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', QR_HMAC_KEY).update(payload).digest('base64url');
+
+    res.json({
+      verified: true,
+      mobile: normalized,
+      verifiedAt,
+      verificationToken: `HFMOB.${payload}.${sig}`,
+    });
+  });
+
   // Authoritative IST/UTC timestamp + lawful IP capture for immutable digital agreement acceptance
   app.post('/api/agreements/capture-context', requireFirebaseAuth, requireRole(['admin', 'staff', 'client']), (req: AuthenticatedRequest, res: Response) => {
     const times = nowISTParts();
@@ -540,6 +736,247 @@ async function startServer() {
       ...times,
       ipAddress: getClientIpAddress(req),
     });
+  });
+
+  // Authoritative Client GPS Attendance Check-In Verification
+  app.post('/api/attendance/client/checkin', requireFirebaseAuth, requireRole(['client']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { clientId, lat, lng, accuracyMeters } = (req.body ?? {}) as {
+        clientId?: unknown;
+        lat?: unknown;
+        lng?: unknown;
+        accuracyMeters?: unknown;
+      };
+      const times = nowISTParts();
+
+      if (typeof clientId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(clientId)) {
+        res.status(400).json({ allowed: false, error: 'Valid clientId is required.' });
+        return;
+      }
+      if (
+        typeof lat !== 'number' ||
+        typeof lng !== 'number' ||
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180 ||
+        (lat === 0 && lng === 0)
+      ) {
+        res.status(400).json({ allowed: false, error: 'Valid device GPS coordinates are required for gym check-in.' });
+        return;
+      }
+      if (typeof accuracyMeters === 'number' && (!Number.isFinite(accuracyMeters) || accuracyMeters < 0)) {
+        res.status(400).json({ allowed: false, error: 'Invalid GPS accuracy telemetry rejected.' });
+        return;
+      }
+
+      const [clientDoc, settingsDoc, todayAttendances] = await Promise.all([
+        getFirestoreDoc(`clients/${clientId}`, req.idToken!).catch(() => null),
+        getFirestoreDoc('app_settings/global', req.idToken!).catch(() => null),
+        queryCollectionEq('attendance', 'clientId', clientId, req.idToken!, 25),
+      ]);
+
+      if (!clientDoc || clientDoc.userId !== req.authUser!.uid) {
+        res.status(403).json({ allowed: false, error: 'Client profile ownership verification failed.' });
+        return;
+      }
+
+      const membershipStatus = String(clientDoc.membershipStatus || 'pending');
+      const expiryDate = String(clientDoc.membershipExpiryDate || '');
+      if (membershipStatus === 'expired' || (expiryDate && expiryDate < times.dateKey)) {
+        res.status(403).json({
+          allowed: false,
+          error: `Check-in blocked: Your membership expired on ${expiryDate || 'record'}. Please renew to access the gym.`,
+        });
+        return;
+      }
+      if (membershipStatus !== 'active') {
+        res.status(403).json({
+          allowed: false,
+          error: `Check-in blocked: Membership status is ${membershipStatus.toUpperCase()}.`,
+        });
+        return;
+      }
+
+      const existingOpenToday = todayAttendances.find(
+        (rec) => rec.dateKey === times.dateKey && rec.status === 'checked_in',
+      );
+      if (existingOpenToday) {
+        res.status(409).json({
+          allowed: false,
+          error: 'You are already checked in today. Please check out before starting a new session.',
+        });
+        return;
+      }
+
+      const gymLat = typeof settingsDoc?.gymLat === 'number' ? settingsDoc.gymLat : null;
+      const gymLng = typeof settingsDoc?.gymLng === 'number' ? settingsDoc.gymLng : null;
+      const gymRadiusMeters = Math.max(5, Number(settingsDoc?.gymRadiusMeters) || 10);
+
+      if (gymLat === null || gymLng === null) {
+        res.status(403).json({
+          allowed: false,
+          error: 'Gym GPS coordinates are not configured yet. Ask the HiveFitness Admin to set Gym Location in Admin Settings.',
+        });
+        return;
+      }
+
+      const distanceMeters = haversineMeters(lat, lng, gymLat, gymLng);
+      if (distanceMeters > gymRadiusMeters) {
+        res.status(403).json({
+          allowed: false,
+          distanceMeters,
+          allowedRadiusMeters: gymRadiusMeters,
+          error: `Check-in blocked: You are ${Math.round(distanceMeters)}m away from HiveFitness (must be within ${gymRadiusMeters}m of the gym).`,
+        });
+        return;
+      }
+
+      res.json({
+        allowed: true,
+        distanceMeters,
+        allowedRadiusMeters: gymRadiusMeters,
+        dateKey: times.dateKey,
+        checkInTime: times.acceptanceTimeIST,
+        serverTimestampUtc: times.serverTimestampUtc,
+      });
+    } catch (err) {
+      console.error('Client GPS check-in validation error:', err);
+      res.status(500).json({ allowed: false, error: 'Unable to validate GPS attendance on server.' });
+    }
+  });
+
+  // Authoritative Client GPS Attendance Check-Out Verification
+  app.post('/api/attendance/client/checkout', requireFirebaseAuth, requireRole(['client']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { clientId, lat, lng } = (req.body ?? {}) as {
+        clientId?: unknown;
+        lat?: unknown;
+        lng?: unknown;
+      };
+      const times = nowISTParts();
+
+      if (typeof clientId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(clientId)) {
+        res.status(400).json({ allowed: false, error: 'Valid clientId is required.' });
+        return;
+      }
+      if (
+        typeof lat !== 'number' ||
+        typeof lng !== 'number' ||
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180 ||
+        (lat === 0 && lng === 0)
+      ) {
+        res.status(400).json({ allowed: false, error: 'Valid device GPS coordinates are required for gym check-out.' });
+        return;
+      }
+
+      const [clientDoc, settingsDoc] = await Promise.all([
+        getFirestoreDoc(`clients/${clientId}`, req.idToken!).catch(() => null),
+        getFirestoreDoc('app_settings/global', req.idToken!).catch(() => null),
+      ]);
+      if (!clientDoc || clientDoc.userId !== req.authUser!.uid) {
+        res.status(403).json({ allowed: false, error: 'Client profile ownership verification failed.' });
+        return;
+      }
+
+      const gymLat = typeof settingsDoc?.gymLat === 'number' ? settingsDoc.gymLat : null;
+      const gymLng = typeof settingsDoc?.gymLng === 'number' ? settingsDoc.gymLng : null;
+      const gymRadiusMeters = Math.max(5, Number(settingsDoc?.gymRadiusMeters) || 10);
+
+      if (gymLat === null || gymLng === null) {
+        res.status(403).json({
+          allowed: false,
+          error: 'Gym GPS coordinates are not configured yet. Ask Admin to set Gym Location.',
+        });
+        return;
+      }
+
+      const distanceMeters = haversineMeters(lat, lng, gymLat, gymLng);
+      if (distanceMeters > gymRadiusMeters) {
+        res.status(403).json({
+          allowed: false,
+          distanceMeters,
+          allowedRadiusMeters: gymRadiusMeters,
+          error: `Check-out blocked: You are ${Math.round(distanceMeters)}m away from HiveFitness (must be within ${gymRadiusMeters}m).`,
+        });
+        return;
+      }
+
+      res.json({
+        allowed: true,
+        distanceMeters,
+        allowedRadiusMeters: gymRadiusMeters,
+        dateKey: times.dateKey,
+        checkOutTime: times.acceptanceTimeIST,
+        serverTimestampUtc: times.serverTimestampUtc,
+      });
+    } catch (err) {
+      console.error('Client GPS check-out validation error:', err);
+      res.status(500).json({ allowed: false, error: 'Unable to validate GPS check-out on server.' });
+    }
+  });
+
+  // Authoritative Server Time for Staff / Trainer Check-In & Check-Out
+  app.post('/api/attendance/staff/context', requireFirebaseAuth, requireRole(['admin', 'staff']), (_req: AuthenticatedRequest, res: Response) => {
+    const times = nowISTParts();
+    res.json({
+      dateKey: times.dateKey,
+      timeIST: times.acceptanceTimeIST,
+      serverTimestampUtc: times.serverTimestampUtc,
+      epochMs: times.epochMs,
+    });
+  });
+
+  // Server validation for Daily Weight Tracking (Today only, Check-In morning window configurable by Admin)
+  app.post('/api/weights/validate-context', requireFirebaseAuth, requireRole(['client']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { slot } = (req.body ?? {}) as { slot?: unknown };
+      if (slot !== 'check_in' && slot !== 'check_out') {
+        res.status(400).json({ allowed: false, error: 'Slot must be check_in or check_out.' });
+        return;
+      }
+      const settingsDoc = await getFirestoreDoc('app_settings/global', req.idToken!).catch(() => null);
+      const times = nowISTParts();
+      const windowStartHour = Math.min(23, Math.max(0, Number(settingsDoc?.morningWeightStartHour ?? 6)));
+      const windowEndHour = Math.min(23, Math.max(windowStartHour, Number(settingsDoc?.morningWeightEndHour ?? 12)));
+
+      if (slot === 'check_in') {
+        const withinWindow = times.hourIST >= windowStartHour && times.hourIST < windowEndHour;
+        if (!withinWindow) {
+          res.status(403).json({
+            allowed: false,
+            dateKey: times.dateKey,
+            timeIST: times.acceptanceTimeIST,
+            serverTimestampUtc: times.serverTimestampUtc,
+            hourIST: times.hourIST,
+            windowStartHour,
+            windowEndHour,
+            error: `Check-In weight entry is only allowed during the configured morning window (${windowStartHour}:00 – ${windowEndHour}:00 IST).`,
+          });
+          return;
+        }
+      }
+
+      res.json({
+        allowed: true,
+        dateKey: times.dateKey,
+        timeIST: times.acceptanceTimeIST,
+        serverTimestampUtc: times.serverTimestampUtc,
+        hourIST: times.hourIST,
+        windowStartHour,
+        windowEndHour,
+      });
+    } catch (err) {
+      console.error('Weight context validation error:', err);
+      res.status(500).json({ allowed: false, error: 'Unable to validate server weight window.' });
+    }
   });
 
   // Sign member QR pass payload — strictly blocked unless agreementAccepted && qrActive && entryAccessActive!
@@ -609,7 +1046,7 @@ async function startServer() {
     });
   });
 
-  // Send OTP to registered mobile number (only if mobileVerificationActive && agreementAccepted!)
+  // Send OTP to registered mobile number for reception check-in
   app.post('/api/otp/send', requireFirebaseAuth, requireRole(['admin', 'staff'], 'attendance'), async (req: AuthenticatedRequest, res: Response) => {
     const { clientId } = req.body ?? {};
     if (typeof clientId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(clientId)) {
@@ -646,7 +1083,7 @@ async function startServer() {
     const mobile = String(clientDoc.mobile || '');
 
     otpChallenges.set(clientId, {
-      clientId,
+      key: clientId,
       mobile,
       otpHash: hashOtp(clientId, otp),
       expiresAt,
@@ -664,7 +1101,7 @@ async function startServer() {
             mobile,
             otp,
             memberName: clientDoc.fullName,
-            gymName: 'HIGH FITNESS',
+            gymName: 'HiveFitness',
             expiresInMinutes: expiryMinutes,
           }),
         });
@@ -681,7 +1118,6 @@ async function startServer() {
       expiryMinutes,
       maxAttempts,
       deliveryMode: dispatchedViaWebhook ? 'sms_gateway' : 'reception_dispatch',
-      // Only include previewOtp when no external SMS gateway secret is configured so reception/testing works smoothly
       previewOtp: dispatchedViaWebhook ? undefined : otp,
     });
   });
@@ -740,7 +1176,7 @@ async function startServer() {
     });
   });
 
-  // Authoritative 7-Gate Gym Entry Validation on Server
+  // Authoritative 7-Gate Gym Entry Validation on Server (Reception / Staff / Admin)
   app.post('/api/checkin/validate', requireFirebaseAuth, requireRole(['admin', 'staff']), async (req: AuthenticatedRequest, res: Response) => {
     const { clientId, method, qrPayload, cardId, reason } = (req.body ?? {}) as {
       clientId?: string;
@@ -787,12 +1223,11 @@ async function startServer() {
       return;
     }
 
-    const requiredAgreementVersion = String(settingsDoc?.activeAgreementVersion || 'HF-MA-V1.0');
+    const requiredAgreementVersion = String(settingsDoc?.activeAgreementVersion || 'HF-MA-V2.0');
     const membershipStatus = String(clientDoc.membershipStatus || 'pending');
     const paymentStatus = String(clientDoc.paymentStatus || (membershipStatus === 'active' ? 'completed' : 'pending'));
     const expiryDate = String(clientDoc.membershipExpiryDate || '');
 
-    // Gate 1 & 6: Not suspended / cancelled / frozen
     if (membershipStatus === 'suspended' || membershipStatus === 'cancelled' || membershipStatus === 'frozen') {
       res.json({
         allowed: false,
@@ -803,7 +1238,6 @@ async function startServer() {
       return;
     }
 
-    // Gate 4 & 5: Agreement acceptance & required version check
     if (clientDoc.agreementAccepted !== true || clientDoc.entryAccessActive !== true) {
       res.json({
         allowed: false,
@@ -823,7 +1257,6 @@ async function startServer() {
       return;
     }
 
-    // Gate 3: Payment condition satisfied
     if (paymentStatus !== 'completed') {
       res.json({
         allowed: false,
@@ -834,7 +1267,6 @@ async function startServer() {
       return;
     }
 
-    // Gate 2: Membership validity has not expired
     if (membershipStatus === 'expired' || (expiryDate && expiryDate < times.dateKey)) {
       res.json({
         allowed: false,
@@ -854,7 +1286,6 @@ async function startServer() {
       return;
     }
 
-    // Gate 7: Method-specific cryptographic / permission check
     if (method === 'qr') {
       if (clientDoc.qrActive !== true) {
         res.json({
@@ -890,7 +1321,7 @@ async function startServer() {
         res.json({
           allowed: false,
           outcome: 'Verification Failed',
-          message: 'OTP verification required before entry. Mobile number lookup alone is never allowed.',
+          message: 'OTP verification required before entry.',
           ...times,
         });
         return;
@@ -975,7 +1406,7 @@ async function startServer() {
       return;
     }
     const rate = typeof discountPercent === 'number' && Number.isFinite(discountPercent) ? discountPercent : 0;
-    const pricing = computeHivePricing(originalAmount, Boolean(applyHiveDiscount), rate);
+    const pricing = computeHivePricing(originalAmount, Boolean(applyHiveDiscount) || rate > 0, rate);
     res.json(pricing);
   });
 
@@ -996,7 +1427,7 @@ async function startServer() {
     const keySecret = process.env.RAZORPAY_KEY_SECRET || '';
     if (!keyId || !keySecret) {
       res.status(503).json({
-        error: 'Razorpay gateway is not configured. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings -> Secrets to process live online payments, or record Cash / UPI at reception.',
+        error: 'Card Payment Gateway requires RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings -> Secrets. You can use UPI / Google Pay in the meantime.',
       });
       return;
     }
@@ -1020,7 +1451,7 @@ async function startServer() {
 
     const pricing = computeHivePricing(
       originalAmount,
-      Boolean(applyHiveDiscount),
+      Boolean(applyHiveDiscount) || (typeof discountPercent === 'number' && discountPercent > 0),
       typeof discountPercent === 'number' ? discountPercent : 0,
     );
 
@@ -1052,7 +1483,7 @@ async function startServer() {
 
       const orderData = await rzpResponse.json();
       if (!rzpResponse.ok) {
-        res.status(rzpResponse.status).json({ error: orderData?.error?.description || 'Failed to create Razorpay order.' });
+        res.status(rzpResponse.status).json({ error: orderData?.error?.description || 'Failed to create payment order.' });
         return;
       }
 
@@ -1073,7 +1504,7 @@ async function startServer() {
   app.post('/api/payments/verify', requireFirebaseAuth, requireRole(['admin', 'staff', 'client'], 'payments'), (req: AuthenticatedRequest, res: Response) => {
     const keySecret = process.env.RAZORPAY_KEY_SECRET || '';
     if (!keySecret) {
-      res.status(503).json({ error: 'Razorpay secret is not configured on the server.' });
+      res.status(503).json({ error: 'Payment gateway secret is not configured on the server.' });
       return;
     }
 
@@ -1083,7 +1514,7 @@ async function startServer() {
       typeof razorpay_payment_id !== 'string' ||
       typeof razorpay_signature !== 'string'
     ) {
-      res.status(400).json({ error: 'Missing Razorpay verification fields.' });
+      res.status(400).json({ error: 'Missing payment verification fields.' });
       return;
     }
 
@@ -1123,11 +1554,11 @@ async function startServer() {
 
   const PORT = 3000;
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`HIGH FITNESS server running on port ${PORT}`);
+    console.log(`HiveFitness server running on port ${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start HIGH FITNESS server:', err);
+  console.error('Failed to start HiveFitness server:', err);
   process.exit(1);
 });

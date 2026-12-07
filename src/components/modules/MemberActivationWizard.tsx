@@ -111,11 +111,14 @@ export function MemberActivationWizard({
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [assignedTrainerId, setAssignedTrainerId] = useState(existingClient?.assignedTrainerId || '');
 
-  // Step 2: Plan + Start Date (Strictly 3 Plans)
+  // Step 2: Plan + Start Date (All 4 HiveFitness Packages: 1M, 3M, 6M, 12M)
   const allowedPlans = plans.filter(
     (p) =>
       p.isActive &&
-      (p.durationType === 'monthly' || p.durationType === 'three_month' || p.durationType === 'six_month'),
+      (p.durationType === 'monthly' ||
+        p.durationType === 'three_month' ||
+        p.durationType === 'six_month' ||
+        p.durationType === 'yearly'),
   );
   const [selectedPlanId, setSelectedPlanId] = useState(allowedPlans[0]?.planId || '');
   const [startDate, setStartDate] = useState(existingStartDate || todayDateKey());
@@ -418,7 +421,7 @@ export function MemberActivationWizard({
           key: order.keyId,
           amount: order.amount,
           currency: order.currency,
-          name: settings.gymName || 'HIGH FITNESS',
+          name: settings.gymName || 'HiveFitness',
           description: `${selectedPlan.name} Membership`,
           order_id: order.orderId,
           prefill: {
@@ -544,7 +547,7 @@ export function MemberActivationWizard({
         <div className="px-6 py-4 border-b border-[#1E2028] flex items-center justify-between gap-4">
           <div>
             <h3 className="font-display text-lg font-bold text-[#F4F5F7]">
-              HIGH FITNESS · Member Onboarding &amp; Activation
+              HiveFitness · Member Onboarding &amp; Activation
             </h3>
             <p className="text-xs text-[#8D95A3]">
               Registration → Plan Selection → Payment Confirmation → Digital Agreement → Access Activation
@@ -878,19 +881,19 @@ export function MemberActivationWizard({
             <div className="space-y-5">
               <div className="space-y-1">
                 <h4 className="font-display text-base font-bold text-[#F4F5F7]">
-                  Select Membership Plan (Monthly · Quarterly · Half-Yearly)
+                  Select Membership Package (1M · 3M · 6M · 12M)
                 </h4>
                 <p className="text-xs text-[#8D95A3]">
-                  HIGH FITNESS provides three fixed plans. Entry verification activates only after payment confirmation and agreement acceptance.
+                  HiveFitness offers Monthly, 3-Month, 6-Month, and Yearly packages. Entry verification activates after payment confirmation and agreement acceptance.
                 </p>
               </div>
 
               {allowedPlans.length === 0 ? (
                 <div className="text-xs text-[#FCA5A5] bg-[#2B1215] border border-[#7F1D1D] rounded-xl p-4">
-                  No active plans found. Ask Admin to configure Monthly, Quarterly, or Half-Yearly pricing.
+                  No active packages found. Ask Admin to configure Membership Packages.
                 </div>
               ) : (
-                <div className="grid sm:grid-cols-3 gap-3">
+                <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   {allowedPlans.map((p) => {
                     const selected = p.planId === selectedPlan?.planId;
                     return (
@@ -1015,7 +1018,7 @@ export function MemberActivationWizard({
                   />
                   <div className="flex-1 text-xs">
                     <div className="font-semibold text-[#E6C667]">
-                      Apply HIGH FITNESS App Discount ({settings.hiveAppDiscountPercent}% OFF)
+                      Apply HiveFitness App Discount ({settings.hiveAppDiscountPercent}% OFF)
                     </div>
                   </div>
                 </label>
@@ -1163,7 +1166,7 @@ export function MemberActivationWizard({
                   className="w-4 h-4 mt-0.5 accent-[#D4AF37]"
                 />
                 <span className="text-xs text-[#F4F5F7] leading-relaxed">
-                  <strong>I Agree</strong> — I have read and accept the complete HIGH FITNESS Membership Agreement ({agreement.version}), including the No Refund Policy, Health &amp; Fitness Declaration, Safety &amp; Liability, and Privacy/CCTV terms. I understand an immutable digital acceptance record (IST date/time, UTC timestamp, and electronic signature) will be permanently saved.
+                  <strong>I Agree</strong> — I have read and accept the complete HiveFitness Membership Agreement ({agreement.version}), including the Non-Refundable Payment Policy, Health &amp; Fitness Declaration, Safety &amp; Liability, and Privacy/CCTV terms. I understand an immutable digital acceptance record (IST date/time, UTC timestamp, and electronic signature) will be permanently saved.
                 </span>
               </label>
 
@@ -1186,7 +1189,7 @@ export function MemberActivationWizard({
               </div>
               <div className="space-y-1">
                 <div className="text-xs font-semibold uppercase tracking-widest text-[#D4AF37]">
-                  HIGH FITNESS Membership Activated
+                  HiveFitness Membership Activated
                 </div>
                 <h4 className="font-display text-2xl font-bold text-[#F4F5F7]">
                   {activationResult.client.fullName}

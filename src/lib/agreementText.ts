@@ -1,55 +1,81 @@
-export const DEFAULT_AGREEMENT_ID = 'agr_hf_ma_v1_0';
-export const DEFAULT_AGREEMENT_VERSION = 'HF-MA-V1.0';
-export const DEFAULT_AGREEMENT_TITLE = 'HIGH FITNESS Membership Agreement & Terms of Access';
+export const DEFAULT_AGREEMENT_ID = 'agr_hf_ma_v2_0';
+export const DEFAULT_AGREEMENT_VERSION = 'HF-MA-V2.0';
+export const DEFAULT_AGREEMENT_TITLE = 'HiveFitness Membership Agreement, Rules & Policies';
 
-export const DEFAULT_AGREEMENT_CONTENT = `HIGH FITNESS – MEMBERSHIP AGREEMENT (VERSION: HF-MA-V1.0)
+export interface LegalSection {
+  id: 'terms' | 'privacy' | 'company_rules' | 'membership_policy';
+  title: string;
+  subtitle: string;
+  body: string[];
+}
 
-This Membership Agreement ("Agreement") is entered into between HIGH FITNESS ("Club", "Management") and the registering Member ("Member", "You"). By providing your Digital Signature, checking "I Agree", and clicking "Accept & Continue", you acknowledge that you have read, understood, and voluntarily consented to every section below.
+export const IMPORTANT_MEMBERSHIP_RULES: string[] = [
+  '1. Membership must be renewed before its expiry date.',
+  '2. Expired memberships cannot access gym facilities or check-in verification.',
+  '3. Membership freeze or extension requires prior Management approval.',
+  '4. All fees paid (including joining, renewal, and promotional plans) are strictly non-refundable.',
+  '5. Members must check in using verified facility attendance inside the active gym perimeter.',
+  '6. Daily body weight check-in and check-out logs are append-only and cannot be overwritten by members.',
+  '7. Members are responsible for following equipment safety guidelines and trainer instructions.',
+  '8. Sharing member credentials, QR access, or membership privileges with third parties is strictly prohibited.',
+  '9. Management reserves the right to suspend or cancel access for policy breaches or unsafe conduct.',
+];
 
-1. MEMBERSHIP RULES & REGULATIONS
-• Membership is strictly personal, non-transferable, and linked to your unique HIGH FITNESS Member ID, QR Access Token, Registered Mobile Number, and Physical ID Card.
-• Entry verification credentials (QR Code, Mobile OTP Verification, and Physical ID Card) are activated ONLY after payment confirmation and formal acceptance of this Agreement.
-• Sharing QR codes, OTPs, or Physical ID Cards with another person constitutes a material breach and results in immediate suspension or termination without refund.
+export const LEGAL_SECTIONS: LegalSection[] = [
+  {
+    id: 'terms',
+    title: '1. Terms and Conditions',
+    subtitle: 'Binding agreement governing facility access, safety & code of conduct',
+    body: [
+      'This Membership Terms & Conditions Agreement is entered into between HiveFitness ("Club", "Management") and the registered Member ("You"). By checking the confirmation box and clicking Accept & Continue, you agree to comply with all HiveFitness policies, training safety rules, and digital attendance protocols.',
+      'Physical exercise involves inherent risks of muscle strain, cardiovascular exertion, or injury. You confirm that all health disclosures provided in your 10-point Medical Questionnaire are truthful and complete, and you assume ordinary risks associated with physical training.',
+      'HiveFitness Management reserves the right to revise facility hours, equipment availability, package pricing, and policy terms with notice. Continued use of the application and gym premises constitutes acceptance of active terms.',
+    ],
+  },
+  {
+    id: 'privacy',
+    title: '2. Privacy Policy',
+    subtitle: 'Protection of personal info, medical records, location verification & CCTV',
+    body: [
+      'HiveFitness collects your identity details (Full Name, Mobile Number, Email Address), health declarations, attendance GPS verification coordinates at check-in/check-out, and daily weight history strictly for member safety, gym security, and fitness tracking.',
+      'GPS location is checked ONLY during active check-in and check-out actions to confirm you are within the authorized HiveFitness facility radius. Continuous background tracking is never performed.',
+      'Your medical history is kept confidential. Only Administration and specifically authorized Trainers/Staff with verified safety access permissions can view health disclosures needed for safe coaching. Private contact and payment records are strictly hidden from standard Staff/Trainer views.',
+      'Common training and reception areas operate 24/7 CCTV surveillance for safety; washrooms and changing rooms remain strictly camera-free.',
+    ],
+  },
+  {
+    id: 'company_rules',
+    title: '3. Company Rules and Regulations',
+    subtitle: 'Gym etiquette, hygiene, equipment care & discipline',
+    body: [
+      'Clean indoor athletic footwear, appropriate workout attire, and a personal gym towel are mandatory on the training floor at all times.',
+      'All dumbbells, barbells, weight plates, and accessories must be re-racked after use, and benches/machines wiped down after each set.',
+      'Outside freelance personal training, soliciting, abusive behavior, photography of other members without consent, or intentional equipment damage will lead to immediate suspension without refund.',
+      'HiveFitness is not responsible for unattended personal valuables. Please secure belongings in designated storage areas.',
+    ],
+  },
+  {
+    id: 'membership_policy',
+    title: '4. Membership Rules and Payment Policy',
+    subtitle: 'Package validity, UPI/Card payments, non-refundable clause, freeze & extension',
+    body: [
+      'HiveFitness offers four official membership packages: Monthly (1 Month), Quarterly (3 Months), Half-Yearly (6 Months), and Yearly (12 Months), configurable by Administration along with applicable promotional or festival discounts.',
+      'Membership payments may be completed via UPI / Google Pay or authorized Card Payment Gateway. All fees are non-refundable and non-transferable once paid.',
+      'Membership validity expires automatically on the expiry date (Asia/Kolkata IST). Expired memberships are restricted from gym check-in until renewed.',
+      'Membership Freeze/Hold or Extension requests must be submitted through the app and require explicit Management approval before taking effect.',
+    ],
+  },
+];
 
-2. PAYMENT POLICY
-• HIGH FITNESS offers three fixed membership durations: Monthly Membership, Quarterly Membership (3 Months), and Half-Yearly Membership (6 Months).
-• All membership fees must be confirmed via Cash, UPI, or authorized Online Payment before entry privileges become active.
-• Pending balances must be cleared on or before the due date. Overdue accounts are automatically blocked at reception check-in.
+export const MEMBER_DECLARATION_TEXT =
+  'I confirm that I have read and understood the Terms and Conditions, Privacy Policy, Company Rules and Regulations, Membership Rules and Payment Policy, and all 9 Important Membership Rules above. I agree to abide by all HiveFitness regulations, confirm my medical declarations are accurate, and acknowledge that all membership payments are non-refundable.';
 
-3. NO REFUND POLICY
-• All membership fees, joining fees, personal training fees, and renewal payments are strictly NON-REFUNDABLE and non-transferable once processed, except where mandated by applicable Indian consumer protection law for proven deficiency of service.
+export const DEFAULT_AGREEMENT_CONTENT = `HIVEFITNESS – COMPLETE MEMBERSHIP AGREEMENT, RULES & POLICIES (VERSION: ${DEFAULT_AGREEMENT_VERSION})
 
-4. HEALTH & FITNESS DECLARATION
-• You confirm that you are medically fit to undertake physical exercise and strength/conditioning training, or have obtained clearance from a licensed physician.
-• You have truthfully disclosed all medical conditions (cardiovascular issues, blood pressure, diabetes, asthma, thyroid, PCOS, previous injuries, allergies) and will promptly notify Management of any change in health status.
+${LEGAL_SECTIONS.map((s) => `${s.title.toUpperCase()}\n${s.body.map((p) => `• ${p}`).join('\n')}`).join('\n\n')}
 
-5. GYM RULES & CODE OF CONDUCT
-• Proper athletic attire, clean indoor training shoes, and a personal towel are mandatory on the workout floor.
-• Re-rack all weights, dumbbells, and plates after use, and wipe down equipment after each set.
-• Abusive behavior, harassment, unsafe lifting conduct, or intentional damage to Club property will result in immediate entry revocation and liability for repair/replacement costs.
+IMPORTANT MEMBERSHIP RULES:
+${IMPORTANT_MEMBERSHIP_RULES.join('\n')}
 
-6. PERSONAL TRAINING RULES
-• Only HIGH FITNESS-authorized trainers may conduct paid or structured coaching inside the facility. Outside freelance training is strictly prohibited.
-• Trainers have access only to assigned member workout plans and fitness progress records and have no access to financial records unless explicitly authorized by Administration.
-
-7. MEMBERSHIP CANCELLATION POLICY
-• Members may request cancellation of future auto-renewals or unrenewed terms in writing at reception at least 7 days prior to expiry.
-• Active paid periods remain non-refundable under Section 3. Management reserves the right to cancel membership for disciplinary violations or fraudulent check-ins.
-
-8. MEMBERSHIP FREEZE POLICY
-• Eligible Quarterly and Half-Yearly memberships may request a temporary freeze for verified medical reasons or extended travel, subject to Administration approval and minimum freeze window rules.
-• While frozen, gym entry via QR, Mobile OTP, and Physical ID Card is automatically paused.
-
-9. SAFETY & LIABILITY
-• Physical exercise involves inherent risks of muscle strain, cardiovascular exertion, or injury. You voluntarily assume all ordinary risks of using gym equipment and facilities.
-• HIGH FITNESS is not liable for loss, theft, or damage to personal belongings left unattended on Club premises.
-
-10. PRIVACY, DIGITAL RECORDS & CCTV POLICY
-• Your registration data, health declarations, attendance logs, and digital agreement acceptance record (including IST date/time, UTC timestamp, electronic signature, and lawful IP address where collected) are stored securely for facility access control, safety, and compliance under applicable Indian data privacy and electronic transaction laws (IT Act 2000 & DPDP principles).
-• Common training, corridor, and reception areas are under 24/7 CCTV surveillance for member safety and security; locker rooms and washrooms are strictly camera-free.
-• You consent to receive essential membership expiry, payment, OTP verification, agreement, and ID card reminders via SMS, WhatsApp, or email.
-
-11. MANAGEMENT RIGHTS & AGREEMENT UPDATES
-• HIGH FITNESS Management reserves the right to revise facility hours, equipment layouts, safety protocols, and Membership Agreement terms.
-• When material terms change, a new agreement version is published and members may be required to accept the updated version before continued facility entry.
-• Previous digital acceptance records remain permanently preserved and immutable for audit and legal verification.`;
+MEMBER DECLARATION:
+${MEMBER_DECLARATION_TEXT}`;

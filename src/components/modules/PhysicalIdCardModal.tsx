@@ -42,7 +42,7 @@ export function PhysicalIdCardModal({
   const [error, setError] = useState<string | null>(null);
 
   const activeLogo = resolveBrandLogoUrl(logoUrl);
-  const displayName = gymName?.trim() || 'HIGH FITNESS';
+  const displayName = gymName?.trim() && gymName.trim().toUpperCase() !== 'HIGH FITNESS' ? gymName.trim() : 'HiveFitness';
 
   useEffect(() => {
     if (card.status === 'active' && client.agreementAccepted && client.qrActive) {
@@ -100,7 +100,7 @@ export function PhysicalIdCardModal({
         <div className="px-6 py-4 border-b border-[#1E2028] flex items-center justify-between">
           <div>
             <h3 className="font-display text-lg font-bold text-[#F4F5F7]">
-              HIGH FITNESS Physical ID Card
+              HiveFitness Physical ID Card
             </h3>
             <p className="text-xs text-[#8D95A3] font-mono">
               Card #{card.cardNumber} · Status: {card.status.toUpperCase()}
@@ -208,7 +208,7 @@ export function PhysicalIdCardModal({
                 <div className="space-y-1.5 text-[11px] text-[#C0C5CE]">
                   <div className="font-semibold text-[#E6C667]">Entry Verification Terms</div>
                   <p className="leading-relaxed text-[#9AA1AE]">
-                    Non-transferable pass. Valid only with active paid HIGH FITNESS membership and accepted agreement.
+                    Non-transferable pass. Valid only with active paid {displayName} membership and accepted agreement.
                   </p>
                   <div className="font-mono text-[10px] text-[#7D8594]">
                     Emergency: {client.emergencyContactPhone || 'On file'}
